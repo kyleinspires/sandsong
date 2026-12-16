@@ -504,6 +504,8 @@ function frame(now) {
 
   const t0 = performance.now();
   sand.step(field, state.shake, dt);
+  // On first open, settle twice as fast so a figure shows up quickly even on a slow phone.
+  if (state.mode === 'intro' && state.time < 1.2) sand.step(field, state.shake, dt);
   renderer.draw(sand);
   perf.simMs = perf.simMs * 0.9 + (performance.now() - t0) * 0.1;
   if (state.clip) drawClipFrame();

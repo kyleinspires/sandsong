@@ -36,7 +36,14 @@ export class Sand {
   }
 
   setCount(n) {
-    this.count = Math.max(MIN_GRAINS, Math.min(this.max, n | 0));
+    const next = Math.max(MIN_GRAINS, Math.min(this.max, n | 0));
+    // New grains start next to settled ones, so adding sand never blurs the figure.
+    for (let i = this.count; i < next; i++) {
+      const j = (Math.random() * this.count) | 0;
+      this.pos[2 * i] = this.pos[2 * j] + (Math.random() - 0.5) * 0.004;
+      this.pos[2 * i + 1] = this.pos[2 * j + 1] + (Math.random() - 0.5) * 0.004;
+    }
+    this.count = next;
   }
 
   // One step. shake is 0..1. dt in seconds.

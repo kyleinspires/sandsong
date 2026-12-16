@@ -1,6 +1,6 @@
 // Offline support: keeps a copy of the app on the device after the first visit.
 // Change VERSION whenever files change so phones pick up the update.
-const VERSION = 'v1-2026-12-15a';
+const VERSION = 'v1-2026-12-15b';
 const CACHE = 'app-' + VERSION;
 const FILES = [
   './',
