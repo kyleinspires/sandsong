@@ -2,7 +2,7 @@
 
 Read SANDSONG_SPEC.md before doing anything.
 
-Current phase: 6. Publish to GitHub Pages.
+Current phase: 7. Done. Final report is in REPORT.md. Next: Round 2 only if Kyle sends notes (fix, re-run all checks, publish, refresh REPORT.md).
 
 Phases:
 0. Setup (this file, git, config)
