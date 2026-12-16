@@ -16,3 +16,8 @@ One line per choice made without asking.
 - The name lives in `docs/js/config.js`. Link preview tags must be plain text for chat apps, so `npm run apply-config` copies the name into them.
 - The link preview image is a JPEG (about 100 KB) to keep the site small.
 - Clips are square, 720 by 720 pixels, with the site address in the corner.
+- Blended shapes come only from the same family (same evenness, same variant), so figures stay symmetric instead of turning into tangles.
+- A Name Print keeps up to 4 figures, and a Duet up to 3 per voice. The longest-held figure is brightest.
+- The round plate has a small bolt drawn in the middle, like a real mounted plate, and sand slides off it.
+- The print quality picture opens in the same preview with Share and Save buttons, because iPhones only allow sharing from a fresh tap.
+- Voice tests run in Chromium. The WebKit test browser on Windows has no Web Audio at all, so voice checks there are skipped; WebKit still runs every other check.

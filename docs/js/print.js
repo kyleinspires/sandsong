@@ -31,7 +31,7 @@ export function layersFromFrames(frames, shape) {
     terms: [...g.terms.values()].map((t) => ({ ...t, w: t.w / g.weight })),
   }));
   layers.sort((a, b) => b.weight - a.weight);
-  layers = layers.filter((l) => l.weight >= 0.04).slice(0, 6);
+  layers = layers.filter((l) => l.weight >= 0.08).slice(0, 4);
   const sum = layers.reduce((s, l) => s + l.weight, 0);
   layers.forEach((l) => { l.weight /= sum; });
   return layers;
@@ -59,7 +59,7 @@ function sampleLines(field, count, rnd, shape, spread, out) {
       if (Math.abs(tmp[0]) / Math.sqrt(g2) < 0.0008) { ok = true; break; }
     }
     if (!ok) continue;
-    if (shape === 'round' && (x - 0.5) ** 2 + (y - 0.5) ** 2 > 0.244) continue;
+    if (shape === 'round' && ((x - 0.5) ** 2 + (y - 0.5) ** 2 > 0.244 || (x - 0.5) ** 2 + (y - 0.5) ** 2 < 0.0025)) continue;
     // Gaussian scatter around the line.
     const s = rnd() < 0.82 ? spread : spread * 3.5;
     const u = Math.max(1e-9, rnd()), v = rnd();
@@ -96,16 +96,18 @@ export function renderPrint(canvas, opts) {
   const glow = Math.max(2, 4.5 * unit);
   const buf = new Float32Array(totalGrains * 2);
   ctx.globalCompositeOperation = 'lighter';
+  const top = Math.max(...opts.layers.map((l) => l.weight), 1e-6);
   for (const layer of opts.layers) {
     if (!layer.terms.length || layer.weight <= 0) continue;
     const field = compileField(opts.shape, layer.terms);
-    const want = Math.max(2000, Math.round(totalGrains * layer.weight));
-    const n = sampleLines(field, want, rnd, opts.shape, 0.0016, buf);
+    const want = Math.max(4000, Math.round(totalGrains * Math.sqrt(layer.weight / top) / opts.layers.length));
+    const n = sampleLines(field, want, rnd, opts.shape, 0.0013, buf);
     const color = layer.color || look.sand;
-    const fade = 0.55 + 0.45 * Math.min(1, layer.weight * 2.2);
+    // The figure the voice held longest is brightest; brief ones are fainter.
+    const fade = 0.3 + 0.7 * (layer.weight / top);
     ctx.fillStyle = rgb(color, 0.05 * fade);
     for (let i = 0; i < n; i++) ctx.fillRect(px + buf[2 * i] * plate - glow / 2, py + buf[2 * i + 1] * plate - glow / 2, glow, glow);
-    ctx.fillStyle = rgb(color, 0.42 * fade);
+    ctx.fillStyle = rgb(color, 0.34 * fade);
     for (let i = 0; i < n; i++) ctx.fillRect(px + buf[2 * i] * plate - core / 2, py + buf[2 * i + 1] * plate - core / 2, core, core);
   }
   // A few loose grains left in the busy areas.
@@ -113,7 +115,7 @@ export function renderPrint(canvas, opts) {
   const loose = Math.round(totalGrains * 0.02);
   for (let i = 0; i < loose; i++) {
     const x = rnd(), y = rnd();
-    if (opts.shape === 'round' && (x - 0.5) ** 2 + (y - 0.5) ** 2 > 0.24) continue;
+    if (opts.shape === 'round' && ((x - 0.5) ** 2 + (y - 0.5) ** 2 > 0.24 || (x - 0.5) ** 2 + (y - 0.5) ** 2 < 0.0025)) continue;
     ctx.fillRect(px + x * plate, py + y * plate, core, core);
   }
   ctx.globalCompositeOperation = 'source-over';

@@ -76,6 +76,20 @@ export function drawPlate(ctx, x, y, size, look, shape) {
   ctx.fillStyle = v;
   ctx.fillRect(x, y, size, size);
   ctx.restore();
+  if (shape === 'round') {
+    // The bolt that holds a round plate in the middle.
+    const cx = x + size / 2, cy = y + size / 2, br = size * 0.04;
+    const bg = ctx.createRadialGradient(cx - br * 0.3, cy - br * 0.3, br * 0.1, cx, cy, br);
+    bg.addColorStop(0, 'rgba(255,255,255,0.28)');
+    bg.addColorStop(1, 'rgba(255,255,255,0.06)');
+    ctx.fillStyle = look.plateB;
+    ctx.beginPath(); ctx.arc(cx, cy, br, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = bg;
+    ctx.beginPath(); ctx.arc(cx, cy, br, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+    ctx.lineWidth = Math.max(1, size * 0.003);
+    ctx.stroke();
+  }
   // Thin rim.
   ctx.save();
   ctx.strokeStyle = 'rgba(255,255,255,0.10)';

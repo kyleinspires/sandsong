@@ -3,7 +3,7 @@
 // The overtone pattern (it changes with vowels and from person to person)
 // picks the variant and blends in up to two more shapes.
 
-import { modeCount } from './modes.js';
+import { modeCount, modeFamily } from './modes.js';
 
 export const LOW_HZ = 70;
 export const HIGH_HZ = 1100;
@@ -59,18 +59,23 @@ export function figureFor(freq, harmonics, shape = 'square', prevSign = 0) {
   const terms = [{ idx, sign, w: 1 }];
   let key = idx + (sign > 0 ? '+' : '-');
   if (f.richness >= 0.12) {
-    const idx2 = Math.min(count - 1, idx + 1 + Math.round(f.brightness * 2));
-    const w2 = Math.min(0.45, f.richness * 0.55);
-    if (idx2 !== idx) {
-      terms.push({ idx: idx2, sign, w: w2 });
+    // Blend in shapes from the same family and variant, so the figure keeps its symmetry.
+    const fam = modeFamily(shape, idx);
+    const pick = (from) => {
+      for (let i = from; i < count; i++) if (modeFamily(shape, i) === fam) return i;
+      for (let i = from - 1; i > idx; i--) if (modeFamily(shape, i) === fam) return i;
+      return -1;
+    };
+    const idx2 = pick(idx + 1 + Math.round(f.brightness * 3));
+    if (idx2 > idx) {
+      terms.push({ idx: idx2, sign, w: Math.min(0.32, f.richness * 0.4) });
       key += '|' + idx2;
     }
     if (f.strongestVal > 0.12) {
-      const idx3 = Math.min(count - 1, idx + f.strongest);
-      const sign3 = f.strongest % 2 === 0 ? sign : -sign;
-      if (idx3 !== idx && idx3 !== idx2) {
-        terms.push({ idx: idx3, sign: sign3, w: Math.min(0.3, f.strongestVal * 0.7) });
-        key += '|' + idx3 + (sign3 > 0 ? '+' : '-');
+      const idx3 = pick(idx + f.strongest + 2);
+      if (idx3 > idx && idx3 !== idx2) {
+        terms.push({ idx: idx3, sign, w: Math.min(0.2, f.strongestVal * 0.5) });
+        key += '|' + idx3;
       }
     }
   }

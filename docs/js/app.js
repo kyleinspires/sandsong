@@ -7,6 +7,10 @@ import { Sand, MIN_GRAINS, MAX_GRAINS } from './sand.js';
 import { Renderer } from './render.js';
 import { FigureTracker, figureFor } from './mapper.js';
 import { availableLooks, lookById, rgb } from './looks.js';
+import { AudioEngine } from './audio.js';
+import { noteName } from './pitch.js';
+import { layersFromFrames, renderPrint, canvasToBlob } from './print.js';
+import { canShareFile, shareFile, downloadFile, safeName, clipSupported, recordClip } from './share.js';
 
 const $ = (id) => document.getElementById(id);
 const canvasEl = $('plate');
@@ -79,18 +83,14 @@ function overlay(msg) {
 }
 
 // ---------- audio ----------
-async function loadAudio() {
-  if (!audio) {
-    const mod = await import('./audio.js');
-    audio = new mod.AudioEngine();
-  }
+// Sound must be started straight from a tap on iPhone, so nothing here waits before it.
+function getAudio() {
+  if (!audio) audio = new AudioEngine();
   return audio;
 }
-let pitchMod = null;
-import('./pitch.js').then((m) => { pitchMod = m; });
 function describe(freq) {
-  if (!(freq > 0) || !pitchMod) return '';
-  return `${pitchMod.noteName(freq)} · ${Math.round(freq)} Hz`;
+  if (!(freq > 0)) return '';
+  return `${noteName(freq)} · ${Math.round(freq)} Hz`;
 }
 
 async function askForMic() {
@@ -98,7 +98,7 @@ async function askForMic() {
   btn.disabled = true;
   btn.textContent = 'Waiting for permission';
   try {
-    const a = await loadAudio();
+    const a = getAudio();
     a.ensureContext();
     await a.startMic();
     state.micDenied = false;
@@ -192,11 +192,11 @@ $('tone-slider').addEventListener('input', (e) => {
   setToneFreq(sliderToFreq(+e.target.value), true);
   $('keys').querySelectorAll('.key').forEach((k) => k.setAttribute('aria-pressed', 'false'));
 });
-$('btn-sound').addEventListener('click', async () => {
+$('btn-sound').addEventListener('click', () => {
   state.tone.sound = !state.tone.sound;
   $('btn-sound').textContent = state.tone.sound ? 'Sound is on' : 'Sound is off';
   $('btn-sound').setAttribute('aria-pressed', state.tone.sound ? 'true' : 'false');
-  await applyTone(true);
+  applyTone(true);
 });
 function setToneFreq(f, fromTap) {
   state.tone.freq = f;
@@ -206,14 +206,12 @@ function setToneFreq(f, fromTap) {
   setStatus(describe(f));
   applyTone(fromTap);
 }
-async function applyTone(fromTap) {
+function applyTone(fromTap) {
   if (state.mode !== 'tone') return;
   if (!state.tone.sound) { if (audio) audio.stopTone(); return; }
   if (!fromTap && !(audio && audio.ctx)) return; // no sound before a tap
   try {
-    const a = await loadAudio();
-    if (state.mode !== 'tone' || !state.tone.sound) return;
-    a.startTone(state.tone.freq);
+    getAudio().startTone(state.tone.freq);
   } catch (e) { /* no sound available: the sand still moves */ }
 }
 
@@ -262,7 +260,6 @@ async function finishTake() {
   state.take = null;
   overlay('');
   document.querySelectorAll('.mode, .act').forEach((b) => { b.disabled = false; });
-  const { layersFromFrames } = await import('./print.js');
   const layers = layersFromFrames(take.frames, state.shape);
   if (!layers.length || take.heard < 0.15) {
     toast('I did not hear a voice. Try again a little closer and a little louder.', 6000);
@@ -306,8 +303,8 @@ $('btn-duet-rec').addEventListener('click', () => {
       state.lastPrint = {
         kind: 'duet', caption, seed: (Math.random() * 1e9) | 0,
         layers: [
-          ...state.duet.a.map((l) => ({ ...l, weight: l.weight * 0.5, voice: 0 })),
-          ...state.duet.b.map((l) => ({ ...l, weight: l.weight * 0.5, voice: 1 })),
+          ...state.duet.a.slice(0, 3).map((l) => ({ ...l, weight: l.weight * 0.5, voice: 0 })),
+          ...state.duet.b.slice(0, 3).map((l) => ({ ...l, weight: l.weight * 0.5, voice: 1 })),
         ],
       };
       openPrintSheet('Your Duet print');
@@ -325,7 +322,6 @@ function showFigure(layer) {
 // ---------- pictures ----------
 let sheetBlob = null, sheetName = '', sheetUrl = '';
 async function makePrintBlob(size) {
-  const { renderPrint, canvasToBlob } = await import('./print.js');
   const p = state.lastPrint;
   const look = state.look;
   const layers = p.layers.map((l) => ({ ...l, color: l.voice === 1 ? look.second : look.sand }));
@@ -337,7 +333,7 @@ async function makePrintBlob(size) {
 async function openPrintSheet(title) {
   state.lastPrint.shape = state.shape;
   const blob = await makePrintBlob(1080);
-  showSheet(title, blob, `${(await import('./share.js')).safeName(state.lastPrint.caption)}-${CONFIG.name.toLowerCase()}.png`, true);
+  showSheet(title, blob, `${safeName(state.lastPrint.caption)}-${CONFIG.name.toLowerCase()}.png`, true);
 }
 function snapshot() {
   const terms = tracker.terms();
@@ -371,10 +367,7 @@ function showSheet(title, blob, filename, isPicture) {
     media.appendChild(v);
   }
   $('sheet-hq').hidden = !isPicture || !isUnlocked(FEATURES.PRINT_QUALITY);
-  import('./share.js').then(({ canShareFile }) => {
-    const file = new File([blob], filename, { type: blob.type });
-    $('sheet-share').hidden = !canShareFile(file);
-  });
+  $('sheet-share').hidden = !canShareFile(new File([blob], filename, { type: blob.type }));
   $('sheet').hidden = false;
   $('sheet-close').focus();
 }
@@ -387,7 +380,6 @@ $('sheet-close').addEventListener('click', closeSheet);
 $('sheet').addEventListener('click', (e) => { if (e.target === $('sheet')) closeSheet(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('sheet').hidden) closeSheet(); });
 $('sheet-share').addEventListener('click', async () => {
-  const { shareFile, downloadFile } = await import('./share.js');
   const file = new File([sheetBlob], sheetName, { type: sheetBlob.type });
   try {
     await shareFile(file, CONFIG.name, `Made with ${CONFIG.name}. ${CONFIG.siteUrl}`);
@@ -397,7 +389,6 @@ $('sheet-share').addEventListener('click', async () => {
   }
 });
 $('sheet-save').addEventListener('click', async () => {
-  const { downloadFile } = await import('./share.js');
   downloadFile(sheetBlob, sheetName);
   toast('Saved. Look in your downloads or photos.');
 });
@@ -408,9 +399,10 @@ $('sheet-hq').addEventListener('click', async () => {
   btn.textContent = 'Making a large picture';
   try {
     const blob = await makePrintBlob(4096);
-    const { downloadFile, safeName } = await import('./share.js');
-    downloadFile(blob, `${safeName(state.lastPrint.caption)}-${CONFIG.name.toLowerCase()}-4096.png`);
-    toast('Saved a 4096 pixel picture.');
+    const name = `${safeName(state.lastPrint.caption)}-${CONFIG.name.toLowerCase()}-4096.png`;
+    showSheet('Print quality picture (4096 pixels)', blob, name, true);
+    $('sheet-hq').hidden = true;
+    toast('Your print quality picture is ready. Tap Share or Save.');
   } catch (e) {
     toast('That picture was too large for this device. The normal one still works.');
   } finally {
@@ -425,8 +417,7 @@ const clipCanvas = document.createElement('canvas');
 clipCanvas.width = 720; clipCanvas.height = 720;
 $('btn-clip').addEventListener('click', async () => {
   if (state.clip) return;
-  const share = await import('./share.js');
-  if (!share.clipSupported()) {
+  if (!clipSupported()) {
     toast('Video recording does not work in this browser, so here is a picture instead.', 6000);
     snapshot();
     return;
@@ -439,7 +430,7 @@ $('btn-clip').addEventListener('click', async () => {
   $('btn-clip').disabled = true;
   drawClipFrame();
   try {
-    const blob = await share.recordClip(clipCanvas, audioStream, CLIP_SECONDS, (left) => overlay(`Recording · ${left.toFixed(0)}`));
+    const blob = await recordClip(clipCanvas, audioStream, CLIP_SECONDS, (left) => overlay(`Recording · ${left.toFixed(0)}`));
     const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
     window.__sandsong.lastClip = { size: blob.size, type: blob.type };
     showSheet('Your clip', blob, `${CONFIG.name.toLowerCase()}-clip.${ext}`, false);
@@ -491,7 +482,13 @@ function frame(now) {
       fig = figureFor(a.freq, a.harmonics, state.shape, tracker.sign);
       state.lastVoiced = state.time;
       state.lastFreq = a.freq;
-      setStatus(describe(a.freq));
+      // Only announce when the note changes, so screen readers are not flooded.
+      const note = noteName(a.freq);
+      if (note !== state.lastNote && state.time - (state.noteAt || 0) > 0.4) {
+        state.lastNote = note;
+        state.noteAt = state.time;
+        setStatus(describe(a.freq));
+      }
     }
     // Only a voice shakes the plate: steady room noise does nothing.
     const recent = state.time - state.lastVoiced < 0.25;
@@ -566,12 +563,17 @@ window.__sandsong = {
   get terms() { return tracker.terms(); },
   get shake() { return state.shake; },
   get fps() { return perf.fps; },
+  get simMs() { return perf.simMs; },
   get grains() { return sand.count; },
   get renderer() { return renderer.mode; },
   get shape() { return state.shape; },
   get look() { return state.look.id; },
   get lastFreq() { return state.lastFreq; },
   get taking() { return !!state.take; },
+  get lastPrintInfo() {
+    const p = state.lastPrint;
+    return p && { kind: p.kind, caption: p.caption, layers: p.layers.map((l) => l.terms.map((t) => t.idx + (t.sign > 0 ? '+' : '-') + t.w.toFixed(2)).join(' ') + ' @' + l.weight.toFixed(2)) };
+  },
   order() { return sand.order(field); },
   setGrains(n) { sand.setCount(n); perf.lastAdjust = performance.now() + 1e9; },
   setToneFreq(f) { setToneFreq(f, false); },

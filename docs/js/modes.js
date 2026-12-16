@@ -121,6 +121,12 @@ function radialTable(n, alpha) {
   return t;
 }
 
+// Shapes in the same family share their symmetry, so blending them keeps the figure balanced.
+export function modeFamily(shape, idx) {
+  if (shape === 'round') return roundModes()[idx][0] % 2;
+  return SQUARE_MODES[idx][0] % 2;
+}
+
 export function modeCount(shape) {
   return shape === 'round' ? ROUND_COUNT : SQUARE_MODES.length;
 }
