@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- config:start -->
+<title>Sandsong: See your voice</title>
+<meta name="description" content="See your voice in sand. Sing, hum, or say a name and watch glowing sand form shapes. A simulation based on the physics of vibrating plates.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sandsong">
+<meta property="og:title" content="Sandsong: See your voice">
+<meta property="og:description" content="See your voice in sand. Sing, hum, or say a name and watch glowing sand form shapes. A simulation based on the physics of vibrating plates.">
+<meta property="og:url" content="https://kyleinspires.github.io/sandsong/">
+<meta property="og:image" content="https://kyleinspires.github.io/sandsong/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Glowing sand forming a geometric figure on a dark metal plate">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Sandsong: See your voice">
+<meta name="twitter:description" content="See your voice in sand. Sing, hum, or say a name and watch glowing sand form shapes. A simulation based on the physics of vibrating plates.">
+<meta name="twitter:image" content="https://kyleinspires.github.io/sandsong/og.jpg">
+<meta name="apple-mobile-web-app-title" content="Sandsong">
+<!-- config:end -->
+<meta name="theme-color" content="#020203">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="css/app.css">
+<link rel="modulepreload" href="js/modes.js">
+<link rel="modulepreload" href="js/sand.js">
+<link rel="modulepreload" href="js/render.js">
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+<header class="top">
+  <span class="brand" data-app-name>Sandsong</span>
+  <a class="toplink" href="about.html">About and privacy</a>
+</header>
+
+<main class="layout">
+  <section class="stage">
+    <div class="plate-wrap" id="plate-wrap">
+      <canvas id="plate" role="img" aria-label="Glowing sand on a dark metal plate, forming a shape"></canvas>
+      <div id="overlay" class="overlay" hidden aria-hidden="true"></div>
+    </div>
+    <p id="status" class="status" aria-live="polite">Sand on a vibrating plate. Watch it find its shape.</p>
+  </section>
+
+  <section class="controls">
+    <div id="panel-start" class="panel">
+      <p class="why">To hear you, this needs your microphone. Sound stays on your phone and is never uploaded.</p>
+      <button id="btn-voice" class="big primary" type="button">Use my voice</button>
+      <button id="btn-try-tone" class="plain" type="button">No microphone? Try Tone mode</button>
+    </div>
+
+    <div id="panel-live" class="panel" hidden>
+      <p class="hint">Sing, hum, or talk. Low notes make simple shapes. High notes make detailed ones. Go quiet and the sand holds still.</p>
+    </div>
+
+    <div id="panel-name" class="panel" hidden>
+      <label class="field-label" for="name-input">Name or short phrase</label>
+      <input id="name-input" class="text" type="text" maxlength="28" autocomplete="off" autocapitalize="words" placeholder="Type a name">
+      <button id="btn-name-rec" class="big primary" type="button">Record and say it</button>
+      <p class="hint">Tap, then say it out loud. You get up to 4 seconds. Every take is one of a kind.</p>
+    </div>
+
+    <div id="panel-duet" class="panel" hidden>
+      <div class="duet-row">
+        <div>
+          <label class="field-label" for="duet-a">First voice</label>
+          <input id="duet-a" class="text" type="text" maxlength="16" autocomplete="off" placeholder="Name">
+        </div>
+        <div>
+          <label class="field-label" for="duet-b">Second voice</label>
+          <input id="duet-b" class="text" type="text" maxlength="16" autocomplete="off" placeholder="Name">
+        </div>
+      </div>
+      <button id="btn-duet-rec" class="big primary" type="button">Record first voice</button>
+      <p class="hint" id="duet-hint">Two people take turns. Each gets 4 seconds. Your prints overlap in two colors.</p>
+    </div>
+
+    <div id="panel-tone" class="panel" hidden>
+      <label class="field-label" for="tone-slider">Slide to change the note</label>
+      <input id="tone-slider" class="slider" type="range" min="0" max="1000" step="1" value="420" aria-valuetext="A3, 220 hertz">
+      <div class="keys" id="keys" role="group" aria-label="Keyboard"></div>
+      <div class="tone-row">
+        <button id="btn-oct-down" class="small" type="button">Lower</button>
+        <button id="btn-sound" class="small" type="button" aria-pressed="true">Sound is on</button>
+        <button id="btn-oct-up" class="small" type="button">Higher</button>
+      </div>
+    </div>
+
+    <nav class="modes" aria-label="Modes">
+      <button class="mode" data-mode="live" type="button" aria-pressed="false">Live</button>
+      <button class="mode" data-mode="name" type="button" aria-pressed="false">Name Print</button>
+      <button class="mode" data-mode="duet" type="button" aria-pressed="false">Duet</button>
+      <button class="mode" data-mode="tone" type="button" aria-pressed="false">Tone</button>
+    </nav>
+
+    <div class="actions">
+      <button id="btn-save" class="act" type="button">Save picture</button>
+      <button id="btn-clip" class="act" type="button">Record clip</button>
+      <button id="btn-look" class="act" type="button">Look: Silver</button>
+      <button id="btn-shape" class="act" type="button">Plate: Square</button>
+    </div>
+  </section>
+</main>
+
+<div id="sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" hidden>
+  <div class="sheet-card">
+    <h2 id="sheet-title">Your picture</h2>
+    <div class="sheet-media" id="sheet-media"></div>
+    <div class="sheet-actions">
+      <button id="sheet-share" class="big primary" type="button">Share</button>
+      <button id="sheet-save" class="big" type="button">Save to this device</button>
+      <button id="sheet-hq" class="plain" type="button">Save print quality (4096 pixels)</button>
+      <button id="sheet-close" class="plain" type="button">Close</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<noscript><p class="noscript">This toy needs JavaScript turned on.</p></noscript>
+</body>
+</html>

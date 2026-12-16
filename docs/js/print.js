@@ -1,0 +1,160 @@
+// Builds finished pictures: Name Prints, Duet prints, and saved snapshots.
+
+import { compileField, evalField } from './modes.js';
+import { figureFor } from './mapper.js';
+import { drawPlate, rgb, seeded } from './looks.js';
+
+// From the numbers recorded during a take (never the sound itself),
+// find the figures the voice passed through and how long each lasted.
+export function layersFromFrames(frames, shape) {
+  const groups = new Map();
+  let sign = 0;
+  let total = 0;
+  for (const f of frames) {
+    if (!f.voiced) continue;
+    const fig = figureFor(f.freq, f.harmonics, shape, sign);
+    sign = fig.sign;
+    const weight = f.dt * (0.4 + 0.6 * f.loud);
+    let g = groups.get(fig.idx + ':' + fig.sign);
+    if (!g) { g = { weight: 0, terms: new Map() }; groups.set(fig.idx + ':' + fig.sign, g); }
+    g.weight += weight;
+    // Average the blended shapes inside this group, weighted by time.
+    for (const t of fig.terms) {
+      const k = t.idx + ':' + t.sign;
+      g.terms.set(k, { idx: t.idx, sign: t.sign, w: (g.terms.get(k)?.w || 0) + t.w * weight });
+    }
+    total += weight;
+  }
+  if (total <= 0) return [];
+  let layers = [...groups.values()].map((g) => ({
+    weight: g.weight / total,
+    terms: [...g.terms.values()].map((t) => ({ ...t, w: t.w / g.weight })),
+  }));
+  layers.sort((a, b) => b.weight - a.weight);
+  layers = layers.filter((l) => l.weight >= 0.04).slice(0, 6);
+  const sum = layers.reduce((s, l) => s + l.weight, 0);
+  layers.forEach((l) => { l.weight /= sum; });
+  return layers;
+}
+
+// Places grains on the still lines of a field: start anywhere, step onto the nearest line,
+// then shift a little to give the sand its texture.
+function sampleLines(field, count, rnd, shape, spread, out) {
+  const tmp = new Float32Array(3);
+  let k = 0;
+  let tries = 0;
+  while (k < count && tries < count * 3) {
+    tries++;
+    let x = rnd(), y = rnd();
+    if (shape === 'round' && (x - 0.5) ** 2 + (y - 0.5) ** 2 > 0.245) continue;
+    let ok = false;
+    for (let it = 0; it < 8; it++) {
+      evalField(field, x, y, tmp);
+      const g2 = tmp[1] * tmp[1] + tmp[2] * tmp[2] + 1e-6;
+      let sx = (-tmp[0] * tmp[1]) / g2, sy = (-tmp[0] * tmp[2]) / g2;
+      const sl = Math.sqrt(sx * sx + sy * sy);
+      if (sl > 0.04) { sx *= 0.04 / sl; sy *= 0.04 / sl; }
+      x += sx; y += sy;
+      if (x < 0 || x > 1 || y < 0 || y > 1) break;
+      if (Math.abs(tmp[0]) / Math.sqrt(g2) < 0.0008) { ok = true; break; }
+    }
+    if (!ok) continue;
+    if (shape === 'round' && (x - 0.5) ** 2 + (y - 0.5) ** 2 > 0.244) continue;
+    // Gaussian scatter around the line.
+    const s = rnd() < 0.82 ? spread : spread * 3.5;
+    const u = Math.max(1e-9, rnd()), v = rnd();
+    const m = Math.sqrt(-2 * Math.log(u)) * s;
+    x += m * Math.cos(6.2832 * v);
+    y += m * Math.sin(6.2832 * v);
+    out[2 * k] = x; out[2 * k + 1] = y;
+    k++;
+  }
+  return k;
+}
+
+// Draws a finished square picture.
+// opts: { size, look, shape, layers: [{terms, weight, color}], caption, subcaption, siteLabel, seed }
+export function renderPrint(canvas, opts) {
+  const S = opts.size;
+  canvas.width = S; canvas.height = S;
+  const ctx = canvas.getContext('2d');
+  const look = opts.look;
+  const rnd = seeded(opts.seed || ((Math.random() * 1e9) | 0));
+  ctx.fillStyle = look.bg;
+  ctx.fillRect(0, 0, S, S);
+
+  const hasCaption = !!opts.caption;
+  const plate = Math.round(S * (hasCaption ? 0.80 : 0.9));
+  const px = Math.round((S - plate) / 2);
+  const py = Math.round(hasCaption ? S * 0.045 : (S - plate) / 2);
+  drawPlate(ctx, px, py, plate, look, opts.shape);
+
+  // Grain count grows with picture size so lines stay fine and full.
+  const totalGrains = Math.round(70000 * Math.pow(S / 1080, 1.4));
+  const unit = plate / 860;
+  const core = Math.max(1, 1.5 * unit);
+  const glow = Math.max(2, 4.5 * unit);
+  const buf = new Float32Array(totalGrains * 2);
+  ctx.globalCompositeOperation = 'lighter';
+  for (const layer of opts.layers) {
+    if (!layer.terms.length || layer.weight <= 0) continue;
+    const field = compileField(opts.shape, layer.terms);
+    const want = Math.max(2000, Math.round(totalGrains * layer.weight));
+    const n = sampleLines(field, want, rnd, opts.shape, 0.0016, buf);
+    const color = layer.color || look.sand;
+    const fade = 0.55 + 0.45 * Math.min(1, layer.weight * 2.2);
+    ctx.fillStyle = rgb(color, 0.05 * fade);
+    for (let i = 0; i < n; i++) ctx.fillRect(px + buf[2 * i] * plate - glow / 2, py + buf[2 * i + 1] * plate - glow / 2, glow, glow);
+    ctx.fillStyle = rgb(color, 0.42 * fade);
+    for (let i = 0; i < n; i++) ctx.fillRect(px + buf[2 * i] * plate - core / 2, py + buf[2 * i + 1] * plate - core / 2, core, core);
+  }
+  // A few loose grains left in the busy areas.
+  ctx.fillStyle = rgb(look.sand, 0.25);
+  const loose = Math.round(totalGrains * 0.02);
+  for (let i = 0; i < loose; i++) {
+    const x = rnd(), y = rnd();
+    if (opts.shape === 'round' && (x - 0.5) ** 2 + (y - 0.5) ** 2 > 0.24) continue;
+    ctx.fillRect(px + x * plate, py + y * plate, core, core);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+
+  const font = 'system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+  ctx.textBaseline = 'alphabetic';
+  if (hasCaption) {
+    ctx.fillStyle = look.ink;
+    ctx.textAlign = 'center';
+    let fs = Math.round(S * 0.058);
+    ctx.font = `600 ${fs}px ${font}`;
+    while (ctx.measureText(opts.caption).width > S * 0.86 && fs > S * 0.025) {
+      fs -= 2;
+      ctx.font = `600 ${fs}px ${font}`;
+    }
+    ctx.fillText(opts.caption, S / 2, py + plate + S * 0.085);
+    if (opts.subcaption) {
+      ctx.globalAlpha = 0.6;
+      ctx.font = `400 ${Math.round(S * 0.022)}px ${font}`;
+      ctx.textAlign = 'left';
+      ctx.fillText(opts.subcaption, S * 0.03, S - S * 0.022);
+      ctx.globalAlpha = 1;
+    }
+  }
+  ctx.globalAlpha = 0.55;
+  ctx.fillStyle = look.ink;
+  ctx.textAlign = 'right';
+  ctx.font = `400 ${Math.round(S * 0.02)}px ${font}`;
+  ctx.fillText(opts.siteLabel, S - S * 0.03, S - S * 0.022);
+  ctx.globalAlpha = 1;
+  return canvas;
+}
+
+export function canvasToBlob(canvas, type = 'image/png', quality) {
+  return new Promise((resolve, reject) => {
+    if (canvas.toBlob) canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('blob'))), type, quality);
+    else {
+      const data = atob(canvas.toDataURL(type).split(',')[1]);
+      const arr = new Uint8Array(data.length);
+      for (let i = 0; i < data.length; i++) arr[i] = data.charCodeAt(i);
+      resolve(new Blob([arr], { type }));
+    }
+  });
+}

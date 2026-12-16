@@ -2,7 +2,7 @@
 
 Read SANDSONG_SPEC.md before doing anything.
 
-Current phase: 0. Setup.
+Current phase: 5. Playwright tests and tuning (phases 1 to 4 built together in a first pass).
 
 Phases:
 0. Setup (this file, git, config)

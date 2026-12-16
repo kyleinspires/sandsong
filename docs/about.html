@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- config:start -->
+<title>About and privacy: Sandsong</title>
+<meta name="description" content="How Sandsong works and how it treats your privacy.">
+<!-- config:end -->
+<meta name="theme-color" content="#020203">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/app.css">
+<style>
+  .doc { max-width: 640px; margin: 0 auto; padding: 8px 18px 40px; line-height: 1.55; font-size: 17px; }
+  .doc h1 { font-size: 26px; margin: 10px 0 6px; }
+  .doc h2 { font-size: 20px; margin: 26px 0 6px; }
+  .doc p, .doc li { color: #d9dee6; }
+  .doc a { color: #f2d58c; }
+  .back { display: inline-flex; align-items: center; min-height: 48px; padding: 0 16px; border-radius: 14px; background: #f2d58c; color: #1a1405; font-weight: 700; text-decoration: none; margin-top: 18px; }
+</style>
+</head>
+<body>
+<header class="top">
+  <span class="brand" data-app-name>Sandsong</span>
+  <a class="toplink" href="./">Back to the plate</a>
+</header>
+<main class="doc">
+  <h1>About <span data-app-name>Sandsong</span></h1>
+  <p>See your voice. Sing, hum, or say a name, and glowing sand gathers into shapes on a dark metal plate.</p>
+  <p>This is a simulation based on the physics of vibrating plates. When a real metal plate shakes, sand jumps off the parts that move and collects on the lines that stay still. Those shapes are called Chladni figures. This toy draws shapes in that spirit. It does not show the exact pattern a real plate would make.</p>
+  <p>Your pitch picks the main shape. Low notes make simple shapes and high notes make detailed ones. The color of your voice, like the vowel you sing, adds to the shape. That is why two people saying the same word get different prints.</p>
+  <p>It is a toy for fun and art. It makes no health or wellness claims of any kind.</p>
+
+  <h2>Privacy</h2>
+  <ul>
+    <li>The microphone is only used after you tap <strong>Use my voice</strong> and say yes.</li>
+    <li>Your sound is processed inside your browser, on your own device.</li>
+    <li>Your sound is never uploaded. Nothing is sent to us or anyone else.</li>
+    <li>Nothing is stored. A Name Print keeps only a few numbers about your voice, like its pitch, just long enough to draw the picture.</li>
+    <li>If you tap <strong>Record clip</strong>, the clip is made on your device and stays on your device, unless you choose to share it.</li>
+    <li>There are no accounts, no ads, no tracking, and no analytics.</li>
+    <li>The app saves its own files on your device so it can work offline. That is all it keeps.</li>
+  </ul>
+
+  <h2>Contact</h2>
+  <p>Questions or ideas: <a id="contact" href="mailto:kyleinspires@proton.me">kyleinspires@proton.me</a></p>
+
+  <h2>Credit</h2>
+  <p>Made by <span id="company">KYLE INSPIRES LLC</span>. Copyright <span id="company2">KYLE INSPIRES LLC</span>. All rights reserved.</p>
+
+  <a class="back" href="./">Back to the plate</a>
+</main>
+<script type="module">
+  import { CONFIG } from './js/config.js';
+  document.querySelectorAll('[data-app-name]').forEach((el) => { el.textContent = CONFIG.name; });
+  const c = document.getElementById('contact');
+  c.textContent = CONFIG.contact;
+  c.href = 'mailto:' + CONFIG.contact;
+  document.getElementById('company').textContent = CONFIG.company;
+  document.getElementById('company2').textContent = CONFIG.company;
+</script>
+</body>
+</html>

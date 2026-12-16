@@ -1,0 +1,582 @@
+// The app screen: wires the plate, the sand, the sound, and the buttons together.
+
+import { CONFIG } from './config.js';
+import { isUnlocked, FEATURES } from './entitlements.js';
+import { compileField, modeCount } from './modes.js';
+import { Sand, MIN_GRAINS, MAX_GRAINS } from './sand.js';
+import { Renderer } from './render.js';
+import { FigureTracker, figureFor } from './mapper.js';
+import { availableLooks, lookById, rgb } from './looks.js';
+
+const $ = (id) => document.getElementById(id);
+const canvasEl = $('plate');
+
+// ---------- state ----------
+const state = {
+  mode: 'intro',
+  pendingMode: 'live',
+  shape: 'square',
+  look: lookById('silver'),
+  shake: 0,
+  lastVoiced: -10,
+  lastFreq: 0,
+  tone: { freq: 220, octave: 3, sound: true, lastChange: -10 },
+  take: null,       // active recording of numbers for Name Print or Duet
+  duet: { a: null, b: null },
+  lastPrint: null,  // settings to redraw the last print at any size
+  clip: null,       // active clip recording
+  time: 0,
+  hidden: false,
+};
+
+const sand = new Sand(MAX_GRAINS);
+const renderer = new Renderer(canvasEl);
+const tracker = new FigureTracker('square');
+let audio = null; // created lazily on first tap
+let field = compileField('square', []);
+
+// ---------- intro sweep (silent until a tap: browsers block sound before that) ----------
+const SWEEP = {
+  square: [[8, 1], [10, 1], [15, 1], [3, 1], [17, 1], [9, -1], [21, 1], [12, 1]],
+  round: [[14, 1], [9, 1], [18, 1], [6, 1], [23, 1], [12, 1]],
+};
+const sweep = { i: 0, t: 0, hold: 3.4 };
+function sweepFigure() {
+  const list = SWEEP[state.shape];
+  const [idx, sign] = list[sweep.i % list.length];
+  const i = Math.min(modeCount(state.shape) - 1, idx);
+  return { key: 'sweep' + i + sign, idx: i, sign, terms: [{ idx: i, sign, w: 1 }] };
+}
+tracker.accept(sweepFigure(), true);
+
+// ---------- sizing ----------
+function resize() {
+  const rect = canvasEl.getBoundingClientRect();
+  renderer.resize(rect.width || 360, window.devicePixelRatio || 1);
+}
+window.addEventListener('resize', resize);
+renderer.setLook(state.look);
+resize();
+
+// ---------- messages ----------
+let toastTimer = 0;
+function toast(msg, ms = 4200) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, ms);
+}
+function setStatus(msg) {
+  const s = $('status');
+  if (s.textContent !== msg) s.textContent = msg;
+}
+function overlay(msg) {
+  const o = $('overlay');
+  if (!msg) { o.hidden = true; return; }
+  o.textContent = msg;
+  o.hidden = false;
+}
+
+// ---------- audio ----------
+async function loadAudio() {
+  if (!audio) {
+    const mod = await import('./audio.js');
+    audio = new mod.AudioEngine();
+  }
+  return audio;
+}
+let pitchMod = null;
+import('./pitch.js').then((m) => { pitchMod = m; });
+function describe(freq) {
+  if (!(freq > 0) || !pitchMod) return '';
+  return `${pitchMod.noteName(freq)} · ${Math.round(freq)} Hz`;
+}
+
+async function askForMic() {
+  const btn = $('btn-voice');
+  btn.disabled = true;
+  btn.textContent = 'Waiting for permission';
+  try {
+    const a = await loadAudio();
+    a.ensureContext();
+    await a.startMic();
+    state.micDenied = false;
+    setMode(state.pendingMode || 'live');
+  } catch (err) {
+    console.warn('microphone', err && err.name);
+    state.micDenied = true;
+    setMode('tone');
+    const name = err && err.name;
+    if (name === 'NotAllowedError' || name === 'SecurityError') {
+      toast('No problem. The microphone is off, so here is Tone mode. Pick a note to shape the sand.', 7000);
+    } else {
+      toast('The microphone could not start on this device, so here is Tone mode. Pick a note to shape the sand.', 7000);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Use my voice';
+  }
+}
+
+// ---------- modes ----------
+const MIC_MODES = new Set(['live', 'name', 'duet']);
+function setMode(mode) {
+  if (mode === 'duet' && !isUnlocked(FEATURES.DUET)) { toast('Duet is not available right now.'); return; }
+  if (state.take) return; // finish the current take first
+  let panel = mode;
+  if (state.mode === 'tone' && mode !== 'tone' && audio) audio.stopTone();
+  if (MIC_MODES.has(mode) && !(audio && audio.micOn)) {
+    state.pendingMode = mode;
+    panel = 'start';
+    state.mode = 'intro';
+  } else {
+    state.mode = mode;
+  }
+  $('panel-start').hidden = panel !== 'start' && panel !== 'intro';
+  $('panel-live').hidden = panel !== 'live';
+  $('panel-name').hidden = panel !== 'name';
+  $('panel-duet').hidden = panel !== 'duet';
+  $('panel-tone').hidden = panel !== 'tone';
+  document.querySelectorAll('.mode').forEach((b) => {
+    b.setAttribute('aria-pressed', b.dataset.mode === panel ? 'true' : 'false');
+  });
+  mode = panel;
+  if (mode === 'start') {
+    const names = { live: 'Live', name: 'Name Print', duet: 'Duet' };
+    setStatus(`${names[state.pendingMode] || 'This'} uses your voice. Tap Use my voice to start.`);
+  }
+  if (mode === 'live') setStatus('Listening. Hum a low note, then a high one.');
+  if (mode === 'name') setStatus('Type a name, tap Record, then say it.');
+  if (mode === 'duet') { resetDuet(); setStatus('Two voices, one print.'); }
+  if (mode === 'tone') {
+    applyTone(false);
+    setStatus(describe(state.tone.freq) || 'Pick a note.');
+  }
+}
+
+document.querySelectorAll('.mode').forEach((b) => {
+  b.addEventListener('click', () => setMode(b.dataset.mode));
+});
+$('btn-voice').addEventListener('click', askForMic);
+$('btn-try-tone').addEventListener('click', () => setMode('tone'));
+
+// ---------- Tone mode ----------
+const SLIDER_LO = 65, SLIDER_HI = 1050;
+function sliderToFreq(v) { return SLIDER_LO * Math.pow(SLIDER_HI / SLIDER_LO, v / 1000); }
+function freqToSlider(f) { return Math.round((1000 * Math.log(f / SLIDER_LO)) / Math.log(SLIDER_HI / SLIDER_LO)); }
+const KEYS = [['C', 0], ['D', 2], ['E', 4], ['F', 5], ['G', 7], ['A', 9], ['B', 11], ['C', 12]];
+function buildKeys() {
+  const wrap = $('keys');
+  wrap.innerHTML = '';
+  KEYS.forEach(([name, semi], i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'key';
+    const oct = state.tone.octave + (i === 7 ? 1 : 0);
+    b.textContent = name + oct;
+    b.setAttribute('aria-label', `Play ${name}${oct}`);
+    b.setAttribute('aria-pressed', 'false');
+    b.addEventListener('click', () => {
+      const midi = 12 * (state.tone.octave + 1) + semi;
+      setToneFreq(440 * Math.pow(2, (midi - 69) / 12), true);
+      wrap.querySelectorAll('.key').forEach((k) => k.setAttribute('aria-pressed', k === b ? 'true' : 'false'));
+    });
+    wrap.appendChild(b);
+  });
+}
+buildKeys();
+$('btn-oct-down').addEventListener('click', () => { state.tone.octave = Math.max(2, state.tone.octave - 1); buildKeys(); });
+$('btn-oct-up').addEventListener('click', () => { state.tone.octave = Math.min(5, state.tone.octave + 1); buildKeys(); });
+$('tone-slider').addEventListener('input', (e) => {
+  setToneFreq(sliderToFreq(+e.target.value), true);
+  $('keys').querySelectorAll('.key').forEach((k) => k.setAttribute('aria-pressed', 'false'));
+});
+$('btn-sound').addEventListener('click', async () => {
+  state.tone.sound = !state.tone.sound;
+  $('btn-sound').textContent = state.tone.sound ? 'Sound is on' : 'Sound is off';
+  $('btn-sound').setAttribute('aria-pressed', state.tone.sound ? 'true' : 'false');
+  await applyTone(true);
+});
+function setToneFreq(f, fromTap) {
+  state.tone.freq = f;
+  state.tone.lastChange = state.time;
+  $('tone-slider').value = String(freqToSlider(f));
+  $('tone-slider').setAttribute('aria-valuetext', describe(f) || `${Math.round(f)} hertz`);
+  setStatus(describe(f));
+  applyTone(fromTap);
+}
+async function applyTone(fromTap) {
+  if (state.mode !== 'tone') return;
+  if (!state.tone.sound) { if (audio) audio.stopTone(); return; }
+  if (!fromTap && !(audio && audio.ctx)) return; // no sound before a tap
+  try {
+    const a = await loadAudio();
+    if (state.mode !== 'tone' || !state.tone.sound) return;
+    a.startTone(state.tone.freq);
+  } catch (e) { /* no sound available: the sand still moves */ }
+}
+
+// ---------- looks and plate shape ----------
+function updateLookButton() { $('btn-look').textContent = `Look: ${state.look.label}`; }
+$('btn-look').addEventListener('click', () => {
+  const list = availableLooks();
+  const i = list.indexOf(state.look);
+  state.look = list[(i + 1) % list.length];
+  renderer.setLook(state.look);
+  updateLookButton();
+  document.querySelector('meta[name="theme-color"]').setAttribute('content', state.look.bg);
+});
+function setShape(shape) {
+  if (shape === 'round' && !isUnlocked(FEATURES.ROUND_PLATE)) { toast('The round plate is not available right now.'); return; }
+  state.shape = shape;
+  renderer.setShape(shape);
+  sand.scatter(shape);
+  tracker.setShape(shape);
+  const fig = state.mode === 'tone' ? figureFor(state.tone.freq, null, shape) : state.lastFreq > 0 && state.mode !== 'intro' ? figureFor(state.lastFreq, null, shape) : sweepFigure();
+  tracker.accept(fig, true);
+  state.shake = Math.max(state.shake, 0.7);
+  state.kick = 1.2;
+  $('btn-shape').textContent = `Plate: ${shape === 'round' ? 'Round' : 'Square'}`;
+}
+$('btn-shape').addEventListener('click', () => setShape(state.shape === 'square' ? 'round' : 'square'));
+
+// ---------- recording takes (numbers only, never sound) ----------
+const TAKE_SECONDS = 4;
+function startTake(kind, onDone) {
+  if (!audio || !audio.micOn) { setMode(kind); return; }
+  state.take = { kind, frames: [], t: 0, onDone, heard: 0 };
+  document.querySelectorAll('.mode, .act').forEach((b) => { b.disabled = true; });
+}
+function takeStep(dt, a) {
+  const take = state.take;
+  take.t += dt;
+  take.frames.push({ dt, freq: a.freq, loud: a.loud, voiced: a.voiced, harmonics: Array.from(a.harmonics) });
+  if (a.voiced) take.heard += dt;
+  const left = Math.max(0, TAKE_SECONDS - take.t);
+  overlay(`Say it now · ${left.toFixed(1)}`);
+  if (take.t >= TAKE_SECONDS) finishTake();
+}
+async function finishTake() {
+  const take = state.take;
+  state.take = null;
+  overlay('');
+  document.querySelectorAll('.mode, .act').forEach((b) => { b.disabled = false; });
+  const { layersFromFrames } = await import('./print.js');
+  const layers = layersFromFrames(take.frames, state.shape);
+  if (!layers.length || take.heard < 0.15) {
+    toast('I did not hear a voice. Try again a little closer and a little louder.', 6000);
+    take.onDone(null);
+    return;
+  }
+  take.onDone(layers);
+}
+
+$('btn-name-rec').addEventListener('click', () => {
+  if (state.take) return;
+  const caption = $('name-input').value.trim() || 'My voice';
+  startTake('name', (layers) => {
+    if (!layers) return;
+    showFigure(layers[0]);
+    state.lastPrint = { kind: 'name', caption, layers: layers.map((l) => ({ ...l })), seed: (Math.random() * 1e9) | 0 };
+    openPrintSheet('Your Name Print');
+  });
+});
+
+function resetDuet() {
+  state.duet = { a: null, b: null };
+  $('btn-duet-rec').textContent = 'Record first voice';
+  $('duet-hint').textContent = 'Two people take turns. Each gets 4 seconds. Your prints overlap in two colors.';
+}
+$('btn-duet-rec').addEventListener('click', () => {
+  if (state.take) return;
+  const second = !!state.duet.a && !state.duet.b;
+  startTake('duet', (layers) => {
+    if (!layers) return;
+    showFigure(layers[0]);
+    if (!second) {
+      state.duet.a = layers;
+      $('btn-duet-rec').textContent = 'Record second voice';
+      $('duet-hint').textContent = 'Great. Now pass the phone to the second person.';
+      setStatus('First voice saved. Second voice next.');
+    } else {
+      state.duet.b = layers;
+      const a = $('duet-a').value.trim(), b = $('duet-b').value.trim();
+      const caption = a && b ? `${a} + ${b}` : a || b || 'Duet';
+      state.lastPrint = {
+        kind: 'duet', caption, seed: (Math.random() * 1e9) | 0,
+        layers: [
+          ...state.duet.a.map((l) => ({ ...l, weight: l.weight * 0.5, voice: 0 })),
+          ...state.duet.b.map((l) => ({ ...l, weight: l.weight * 0.5, voice: 1 })),
+        ],
+      };
+      openPrintSheet('Your Duet print');
+      resetDuet();
+    }
+  });
+});
+
+function showFigure(layer) {
+  tracker.accept({ key: 'print' + Math.random(), idx: layer.terms[0].idx, sign: layer.terms[0].sign, terms: layer.terms }, false);
+  state.shake = Math.max(state.shake, 0.6);
+  state.kick = 0.8;
+}
+
+// ---------- pictures ----------
+let sheetBlob = null, sheetName = '', sheetUrl = '';
+async function makePrintBlob(size) {
+  const { renderPrint, canvasToBlob } = await import('./print.js');
+  const p = state.lastPrint;
+  const look = state.look;
+  const layers = p.layers.map((l) => ({ ...l, color: l.voice === 1 ? look.second : look.sand }));
+  const c = document.createElement('canvas');
+  renderPrint(c, { size, look, shape: p.shape || state.shape, layers, caption: p.caption, siteLabel: CONFIG.siteLabel, seed: p.seed });
+  window.__sandsong.lastPrintCanvas = c;
+  return canvasToBlob(c, 'image/png');
+}
+async function openPrintSheet(title) {
+  state.lastPrint.shape = state.shape;
+  const blob = await makePrintBlob(1080);
+  showSheet(title, blob, `${(await import('./share.js')).safeName(state.lastPrint.caption)}-${CONFIG.name.toLowerCase()}.png`, true);
+}
+function snapshot() {
+  const terms = tracker.terms();
+  const caption = (state.mode === 'tone' && describe(state.tone.freq)) || (state.lastFreq > 0 && state.mode !== 'intro' && describe(state.lastFreq)) || CONFIG.name;
+  state.lastPrint = { kind: 'snap', caption, layers: [{ terms, weight: 1 }], seed: (Math.random() * 1e9) | 0 };
+  return openPrintSheet('Your picture');
+}
+$('btn-save').addEventListener('click', () => {
+  if ((state.mode === 'name' || state.mode === 'duet') && state.lastPrint && state.lastPrint.kind === state.mode) {
+    return openPrintSheet(state.mode === 'duet' ? 'Your Duet print' : 'Your Name Print');
+  }
+  return snapshot();
+});
+
+function showSheet(title, blob, filename, isPicture) {
+  if (sheetUrl) URL.revokeObjectURL(sheetUrl);
+  sheetBlob = blob; sheetName = filename;
+  sheetUrl = URL.createObjectURL(blob);
+  $('sheet-title').textContent = title;
+  const media = $('sheet-media');
+  media.innerHTML = '';
+  if (isPicture) {
+    const img = document.createElement('img');
+    img.src = sheetUrl;
+    img.alt = title;
+    media.appendChild(img);
+  } else {
+    const v = document.createElement('video');
+    v.src = sheetUrl; v.controls = true; v.playsInline = true; v.loop = true;
+    v.setAttribute('aria-label', title);
+    media.appendChild(v);
+  }
+  $('sheet-hq').hidden = !isPicture || !isUnlocked(FEATURES.PRINT_QUALITY);
+  import('./share.js').then(({ canShareFile }) => {
+    const file = new File([blob], filename, { type: blob.type });
+    $('sheet-share').hidden = !canShareFile(file);
+  });
+  $('sheet').hidden = false;
+  $('sheet-close').focus();
+}
+function closeSheet() {
+  $('sheet').hidden = true;
+  const v = $('sheet-media').querySelector('video');
+  if (v) v.pause();
+}
+$('sheet-close').addEventListener('click', closeSheet);
+$('sheet').addEventListener('click', (e) => { if (e.target === $('sheet')) closeSheet(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('sheet').hidden) closeSheet(); });
+$('sheet-share').addEventListener('click', async () => {
+  const { shareFile, downloadFile } = await import('./share.js');
+  const file = new File([sheetBlob], sheetName, { type: sheetBlob.type });
+  try {
+    await shareFile(file, CONFIG.name, `Made with ${CONFIG.name}. ${CONFIG.siteUrl}`);
+  } catch (e) {
+    if (e && e.name === 'AbortError') return;
+    downloadFile(sheetBlob, sheetName);
+  }
+});
+$('sheet-save').addEventListener('click', async () => {
+  const { downloadFile } = await import('./share.js');
+  downloadFile(sheetBlob, sheetName);
+  toast('Saved. Look in your downloads or photos.');
+});
+$('sheet-hq').addEventListener('click', async () => {
+  if (!isUnlocked(FEATURES.PRINT_QUALITY)) { toast('Print quality is not available right now.'); return; }
+  const btn = $('sheet-hq');
+  btn.disabled = true;
+  btn.textContent = 'Making a large picture';
+  try {
+    const blob = await makePrintBlob(4096);
+    const { downloadFile, safeName } = await import('./share.js');
+    downloadFile(blob, `${safeName(state.lastPrint.caption)}-${CONFIG.name.toLowerCase()}-4096.png`);
+    toast('Saved a 4096 pixel picture.');
+  } catch (e) {
+    toast('That picture was too large for this device. The normal one still works.');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Save print quality (4096 pixels)';
+  }
+});
+
+// ---------- clip ----------
+const CLIP_SECONDS = 6;
+const clipCanvas = document.createElement('canvas');
+clipCanvas.width = 720; clipCanvas.height = 720;
+$('btn-clip').addEventListener('click', async () => {
+  if (state.clip) return;
+  const share = await import('./share.js');
+  if (!share.clipSupported()) {
+    toast('Video recording does not work in this browser, so here is a picture instead.', 6000);
+    snapshot();
+    return;
+  }
+  let audioStream = null;
+  try {
+    if (audio && audio.ctx && audio.recDest && (audio.micOn || audio.tone)) audioStream = audio.recDest.stream;
+  } catch (e) { audioStream = null; }
+  state.clip = { t: 0 };
+  $('btn-clip').disabled = true;
+  drawClipFrame();
+  try {
+    const blob = await share.recordClip(clipCanvas, audioStream, CLIP_SECONDS, (left) => overlay(`Recording · ${left.toFixed(0)}`));
+    const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
+    window.__sandsong.lastClip = { size: blob.size, type: blob.type };
+    showSheet('Your clip', blob, `${CONFIG.name.toLowerCase()}-clip.${ext}`, false);
+  } catch (e) {
+    console.warn('clip', e);
+    toast('The clip could not be recorded here, so here is a picture instead.', 6000);
+    snapshot();
+  } finally {
+    state.clip = null;
+    overlay('');
+    $('btn-clip').disabled = false;
+  }
+});
+function drawClipFrame() {
+  const c = clipCanvas.getContext('2d');
+  c.drawImage(renderer.canvas, 0, 0, 720, 720);
+  c.font = '400 15px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+  c.textAlign = 'right';
+  c.fillStyle = rgb([1, 1, 1], 0.6);
+  c.fillText(CONFIG.siteLabel, 705, 712);
+}
+
+// ---------- main loop ----------
+let last = 0;
+let raf = 0;
+const perf = { frames: 0, acc: 0, fps: 60, simMs: 0, window: [], lastAdjust: 0 };
+
+function frame(now) {
+  raf = requestAnimationFrame(frame);
+  let dt = last ? (now - last) / 1000 : 1 / 60;
+  last = now;
+  if (dt > 0.1) dt = 0.1;
+  state.time += dt;
+
+  let fig = null;
+  let shakeTarget = 0;
+  if (state.mode === 'intro') {
+    sweep.t += dt;
+    if (sweep.t > sweep.hold) { sweep.t = 0; sweep.i++; }
+    fig = sweepFigure();
+    shakeTarget = 0.8;
+  } else if (state.mode === 'tone') {
+    fig = figureFor(state.tone.freq, null, state.shape);
+    const active = (audio && audio.tone) || state.time - state.tone.lastChange < 2.5;
+    shakeTarget = active ? 0.75 : 0;
+  } else if (audio && audio.micOn) {
+    const a = audio.analyze(dt);
+    if (a.voiced) {
+      fig = figureFor(a.freq, a.harmonics, state.shape, tracker.sign);
+      state.lastVoiced = state.time;
+      state.lastFreq = a.freq;
+      setStatus(describe(a.freq));
+    }
+    // Only a voice shakes the plate: steady room noise does nothing.
+    const recent = state.time - state.lastVoiced < 0.25;
+    shakeTarget = recent ? Math.max(0.3, a.loud) : 0;
+    if (state.take) takeStep(dt, a);
+  }
+  if (state.kick > 0) { state.kick -= dt; shakeTarget = Math.max(shakeTarget, 0.7); }
+
+  const tau = shakeTarget > state.shake ? 0.05 : 0.35;
+  state.shake += (shakeTarget - state.shake) * (1 - Math.exp(-dt / tau));
+  tracker.update(fig, dt);
+  field = compileField(state.shape, tracker.terms());
+
+  const t0 = performance.now();
+  sand.step(field, state.shake, dt);
+  renderer.draw(sand);
+  perf.simMs = perf.simMs * 0.9 + (performance.now() - t0) * 0.1;
+  if (state.clip) drawClipFrame();
+  adjustGrains(dt, now);
+}
+
+// Keeps the frame rate up by changing the grain count (never below 20,000).
+function adjustGrains(dt, now) {
+  perf.frames++;
+  perf.acc += dt;
+  if (perf.acc >= 1) {
+    perf.fps = perf.frames / perf.acc;
+    perf.window.push(perf.fps);
+    if (perf.window.length > 3) perf.window.shift();
+    perf.frames = 0; perf.acc = 0;
+    if (now - perf.lastAdjust > 1500 && perf.window.length >= 2) {
+      const avg = perf.window.reduce((s, v) => s + v, 0) / perf.window.length;
+      if (avg < 50 && sand.count > MIN_GRAINS) {
+        sand.setCount(sand.count * 0.82);
+        perf.lastAdjust = now; perf.window.length = 0;
+      } else if (avg > 57 && perf.simMs < 5 && sand.count < MAX_GRAINS) {
+        sand.setCount(sand.count * 1.12);
+        perf.lastAdjust = now; perf.window.length = 0;
+      }
+    }
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    cancelAnimationFrame(raf);
+    raf = 0;
+    if (audio) audio.suspend();
+  } else if (!raf) {
+    last = 0;
+    if (audio) audio.resume();
+    raf = requestAnimationFrame(frame);
+  }
+});
+
+// ---------- install and offline ----------
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  });
+}
+
+// ---------- names from config ----------
+document.querySelectorAll('[data-app-name]').forEach((el) => { el.textContent = CONFIG.name; });
+updateLookButton();
+
+// ---------- hooks for automated tests (read only, harmless) ----------
+window.__sandsong = {
+  get mode() { return state.mode; },
+  get figureKey() { return tracker.key; },
+  get figureVersion() { return tracker.version; },
+  get terms() { return tracker.terms(); },
+  get shake() { return state.shake; },
+  get fps() { return perf.fps; },
+  get grains() { return sand.count; },
+  get renderer() { return renderer.mode; },
+  get shape() { return state.shape; },
+  get look() { return state.look.id; },
+  get lastFreq() { return state.lastFreq; },
+  get taking() { return !!state.take; },
+  order() { return sand.order(field); },
+  setGrains(n) { sand.setCount(n); perf.lastAdjust = performance.now() + 1e9; },
+  setToneFreq(f) { setToneFreq(f, false); },
+  lastPrintCanvas: null,
+  lastClip: null,
+};
+
+raf = requestAnimationFrame(frame);
