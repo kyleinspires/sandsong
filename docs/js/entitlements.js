@@ -6,6 +6,7 @@ export const FEATURES = Object.freeze({
   PRINT_QUALITY: 'printQuality', // 4096 pixel export
   EXTRA_LOOKS: 'extraLooks',     // looks beyond the three free ones
   ROUND_PLATE: 'roundPlate',     // the round plate shape
+  HEX_PLATE: 'hexPlate',         // the hexagon plate shape
   DUET: 'duet',                  // two voices in one print
 });
 

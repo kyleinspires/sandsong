@@ -2,7 +2,8 @@
 
 import { compileField, evalField } from './modes.js';
 import { figureFor } from './mapper.js';
-import { drawPlate, rgb, seeded } from './looks.js';
+import { drawPlate, grainColor, rgb, seeded } from './looks.js';
+import { insidePlate } from './plates.js';
 
 // From the numbers recorded during a take (never the sound itself),
 // find the figures the voice passed through and how long each lasted.
@@ -46,7 +47,7 @@ function sampleLines(field, count, rnd, shape, spread, out) {
   while (k < count && tries < count * 3) {
     tries++;
     let x = rnd(), y = rnd();
-    if (shape === 'round' && (x - 0.5) ** 2 + (y - 0.5) ** 2 > 0.245) continue;
+    if (!insidePlate(shape, x, y)) continue;
     let ok = false;
     for (let it = 0; it < 8; it++) {
       evalField(field, x, y, tmp);
@@ -59,13 +60,13 @@ function sampleLines(field, count, rnd, shape, spread, out) {
       if (Math.abs(tmp[0]) / Math.sqrt(g2) < 0.0008) { ok = true; break; }
     }
     if (!ok) continue;
-    if (shape === 'round' && ((x - 0.5) ** 2 + (y - 0.5) ** 2 > 0.244 || (x - 0.5) ** 2 + (y - 0.5) ** 2 < 0.0025)) continue;
     // Gaussian scatter around the line.
     const s = rnd() < 0.82 ? spread : spread * 3.5;
     const u = Math.max(1e-9, rnd()), v = rnd();
     const m = Math.sqrt(-2 * Math.log(u)) * s;
     x += m * Math.cos(6.2832 * v);
     y += m * Math.sin(6.2832 * v);
+    if (!insidePlate(shape, x, y)) continue;
     out[2 * k] = x; out[2 * k + 1] = y;
     k++;
   }
@@ -95,28 +96,50 @@ export function renderPrint(canvas, opts) {
   const core = Math.max(1, 1.5 * unit);
   const glow = Math.max(2, 4.5 * unit);
   const buf = new Float32Array(totalGrains * 2);
-  ctx.globalCompositeOperation = 'lighter';
+  // Light sand glows on a dark plate. Dark sand simply covers a pale one.
+  ctx.globalCompositeOperation = look.light ? 'source-over' : 'lighter';
+  const dot = (x, y, s) => ctx.fillRect(px + x * plate - s / 2, py + y * plate - s / 2, s, s);
   const top = Math.max(...opts.layers.map((l) => l.weight), 1e-6);
   for (const layer of opts.layers) {
     if (!layer.terms.length || layer.weight <= 0) continue;
     const field = compileField(opts.shape, layer.terms);
     const want = Math.max(4000, Math.round(totalGrains * Math.sqrt(layer.weight / top) / opts.layers.length));
     const n = sampleLines(field, want, rnd, opts.shape, 0.0013, buf);
-    const color = layer.color || look.sand;
     // The figure the voice held longest is brightest; brief ones are fainter.
     const fade = 0.3 + 0.7 * (layer.weight / top);
-    ctx.fillStyle = rgb(color, 0.05 * fade);
-    for (let i = 0; i < n; i++) ctx.fillRect(px + buf[2 * i] * plate - glow / 2, py + buf[2 * i + 1] * plate - glow / 2, glow, glow);
-    ctx.fillStyle = rgb(color, 0.34 * fade);
-    for (let i = 0; i < n; i++) ctx.fillRect(px + buf[2 * i] * plate - core / 2, py + buf[2 * i + 1] * plate - core / 2, core, core);
+    // Sort grains into a few color groups so the brush color changes rarely.
+    const mixed = !layer.color && look.sands;
+    const groups = mixed ? 24 : 1;
+    const which = mixed ? new Uint8Array(n) : null;
+    if (mixed) for (let i = 0; i < n; i++) which[i] = Math.min(groups - 1, (look.across ? Math.max(0, Math.min(1, 0.5 * (buf[2 * i] + buf[2 * i + 1]) + (rnd() - 0.5) * 0.17)) : rnd()) * groups);
+    const colorOf = (q) => {
+      if (!mixed) return layer.color || look.sand;
+      const t = (q + 0.5) / groups;
+      return look.across ? grainColor(look, 0.5, t, t) : grainColor(look, t, 0.5, 0.5);
+    };
+    // Mixed colors are laid down as solid grains, a handful at a time. Added light would wash them out.
+    const speckled = mixed && !look.across;
+    const batches = speckled ? 16 : 1;
+    for (const [size, alpha] of [[glow, look.light ? 0.03 : 0.05], [speckled ? core * 1.25 : core, speckled ? 0.85 : look.light ? 0.6 : 0.34]]) {
+      if (speckled) ctx.globalCompositeOperation = size === glow ? 'lighter' : 'source-over';
+      for (let part = 0; part < batches; part++) {
+        const from = Math.floor((n * part) / batches), to = Math.floor((n * (part + 1)) / batches);
+        for (let q = 0; q < groups; q++) {
+          ctx.fillStyle = rgb(colorOf(q), alpha * fade);
+          for (let i = from; i < to; i++) if (!mixed || which[i] === q) dot(buf[2 * i], buf[2 * i + 1], size);
+        }
+      }
+    }
+    ctx.globalCompositeOperation = look.light ? 'source-over' : 'lighter';
   }
   // A few loose grains left in the busy areas.
-  ctx.fillStyle = rgb(look.sand, 0.25);
   const loose = Math.round(totalGrains * 0.02);
+  ctx.fillStyle = rgb(look.sand, look.light ? 0.5 : 0.25);
   for (let i = 0; i < loose; i++) {
     const x = rnd(), y = rnd();
-    if (opts.shape === 'round' && ((x - 0.5) ** 2 + (y - 0.5) ** 2 > 0.24 || (x - 0.5) ** 2 + (y - 0.5) ** 2 < 0.0025)) continue;
-    ctx.fillRect(px + x * plate, py + y * plate, core, core);
+    if (!insidePlate(opts.shape, x, y)) continue;
+    if (i % 50 === 0 || look.across) ctx.fillStyle = rgb(grainColor(look, rnd(), x, y), look.light ? 0.5 : 0.25);
+    dot(x, y, core);
   }
   ctx.globalCompositeOperation = 'source-over';
 

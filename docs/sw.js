@@ -1,6 +1,6 @@
 // Offline support: keeps a copy of the app on the device after the first visit.
 // Change VERSION whenever files change so phones pick up the update.
-const VERSION = 'v1-2026-12-15b';
+const VERSION = 'v2-2026-12-20';
 const CACHE = 'app-' + VERSION;
 const FILES = [
   './',
@@ -15,6 +15,7 @@ const FILES = [
   'js/render.js',
   'js/mapper.js',
   'js/looks.js',
+  'js/plates.js',
   'js/audio.js',
   'js/pitch.js',
   'js/print.js',

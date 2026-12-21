@@ -6,7 +6,8 @@ import { compileField, modeCount } from './modes.js';
 import { Sand, MIN_GRAINS, MAX_GRAINS } from './sand.js';
 import { Renderer } from './render.js';
 import { FigureTracker, figureFor } from './mapper.js';
-import { availableLooks, lookById, rgb } from './looks.js';
+import { availableLooks, lookById, rgb, swatch } from './looks.js';
+import { PLATES } from './plates.js';
 import { AudioEngine } from './audio.js';
 import { noteName } from './pitch.js';
 import { layersFromFrames, renderPrint, canvasToBlob } from './print.js';
@@ -37,12 +38,14 @@ const sand = new Sand(MAX_GRAINS);
 const renderer = new Renderer(canvasEl);
 const tracker = new FigureTracker('square');
 let audio = null; // created lazily on first tap
-let field = compileField('square', []);
+let field = compileField('square', []); // the current figure
+let waves = [];                         // every vibration in the plate right now
 
 // ---------- intro sweep (silent until a tap: browsers block sound before that) ----------
 const SWEEP = {
   square: [[8, 1], [10, 1], [15, 1], [3, 1], [17, 1], [9, -1], [21, 1], [12, 1]],
   round: [[14, 1], [9, 1], [18, 1], [6, 1], [23, 1], [12, 1]],
+  hex: [[6, 1], [11, -1], [16, 1], [3, -1], [20, 1], [8, 1]],
 };
 const sweep = { i: 0, t: 0, hold: 3.4 };
 function sweepFigure() {
@@ -216,35 +219,76 @@ function applyTone(fromTap) {
 }
 
 // ---------- looks and plate shape ----------
-function updateLookButton() { $('btn-look').textContent = `Look: ${state.look.label}`; }
-$('btn-look').addEventListener('click', () => {
-  const list = availableLooks();
-  const i = list.indexOf(state.look);
-  state.look = list[(i + 1) % list.length];
-  renderer.setLook(state.look);
-  updateLookButton();
-  document.querySelector('meta[name="theme-color"]').setAttribute('content', state.look.bg);
-});
+function setLook(look) {
+  state.look = look;
+  renderer.setLook(look);
+  document.querySelector('meta[name="theme-color"]').setAttribute('content', look.bg);
+  document.documentElement.style.setProperty('--bg', look.bg);
+  updatePickers();
+}
 function setShape(shape) {
-  if (shape === 'round' && !isUnlocked(FEATURES.ROUND_PLATE)) { toast('The round plate is not available right now.'); return; }
+  const plate = PLATES.find((p) => p.id === shape);
+  if (plate.feature && !isUnlocked(plate.feature)) { toast('That plate is not available right now.'); return; }
+  if (state.take || shape === state.shape) return;
   state.shape = shape;
   renderer.setShape(shape);
-  sand.scatter(shape);
+  sand.pour(shape); // a new plate gets fresh sand, poured from above
   tracker.setShape(shape);
   const fig = state.mode === 'tone' ? figureFor(state.tone.freq, null, shape) : state.lastFreq > 0 && state.mode !== 'intro' ? figureFor(state.lastFreq, null, shape) : sweepFigure();
   tracker.accept(fig, true);
   state.shake = Math.max(state.shake, 0.7);
-  state.kick = 1.2;
-  $('btn-shape').textContent = `Plate: ${shape === 'round' ? 'Round' : 'Square'}`;
+  state.kick = 2;
+  updatePickers();
 }
-$('btn-shape').addEventListener('click', () => setShape(state.shape === 'square' ? 'round' : 'square'));
+
+// The Color and Plate buttons each open a small tray of choices.
+let tray = '';
+function buildTray(id, items, isOn, choose) {
+  const wrap = $(id);
+  for (const item of items) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'pick';
+    b.dataset.id = item.id;
+    const dot = document.createElement('span');
+    dot.className = 'dot ' + (item.sand ? '' : 'plate-' + item.id);
+    if (item.sand) {
+      const s = swatch(item);
+      dot.style.background = s.sand;
+      dot.style.borderColor = s.plate;
+    }
+    b.append(dot, item.label);
+    b.addEventListener('click', () => choose(item));
+    wrap.appendChild(b);
+  }
+  return () => wrap.querySelectorAll('.pick').forEach((b) => b.setAttribute('aria-pressed', isOn(b.dataset.id) ? 'true' : 'false'));
+}
+const markLooks = buildTray('tray-look', availableLooks(), (id) => id === state.look.id, setLook);
+const markPlates = buildTray('tray-shape', PLATES, (id) => id === state.shape, (p) => setShape(p.id));
+function updatePickers() {
+  markLooks(); markPlates();
+  $('btn-look').textContent = `Color: ${state.look.label}`;
+  $('btn-shape').textContent = `Plate: ${PLATES.find((p) => p.id === state.shape).label}`;
+}
+function openTray(name) {
+  tray = tray === name ? '' : name;
+  for (const n of ['look', 'shape']) {
+    $('tray-' + n).hidden = tray !== n;
+    $('btn-' + n).setAttribute('aria-expanded', tray === n ? 'true' : 'false');
+  }
+  if (!tray) return;
+  const on = $('tray-' + tray).querySelector('[aria-pressed="true"]');
+  if (on) on.scrollIntoView({ block: 'nearest', inline: 'center' });
+}
+$('btn-look').addEventListener('click', () => openTray('look'));
+$('btn-shape').addEventListener('click', () => openTray('shape'));
 
 // ---------- recording takes (numbers only, never sound) ----------
 const TAKE_SECONDS = 4;
 function startTake(kind, onDone) {
   if (!audio || !audio.micOn) { setMode(kind); return; }
   state.take = { kind, frames: [], t: 0, onDone, heard: 0 };
-  document.querySelectorAll('.mode, .act').forEach((b) => { b.disabled = true; });
+  document.querySelectorAll('.mode, .act, .pick').forEach((b) => { b.disabled = true; });
 }
 function takeStep(dt, a) {
   const take = state.take;
@@ -259,7 +303,7 @@ async function finishTake() {
   const take = state.take;
   state.take = null;
   overlay('');
-  document.querySelectorAll('.mode, .act').forEach((b) => { b.disabled = false; });
+  document.querySelectorAll('.mode, .act, .pick').forEach((b) => { b.disabled = false; });
   const layers = layersFromFrames(take.frames, state.shape);
   if (!layers.length || take.heard < 0.15) {
     toast('I did not hear a voice. Try again a little closer and a little louder.', 6000);
@@ -324,7 +368,7 @@ let sheetBlob = null, sheetName = '', sheetUrl = '';
 async function makePrintBlob(size) {
   const p = state.lastPrint;
   const look = state.look;
-  const layers = p.layers.map((l) => ({ ...l, color: l.voice === 1 ? look.second : look.sand }));
+  const layers = p.layers.map((l) => ({ ...l, color: l.voice === 1 ? look.second : null }));
   const c = document.createElement('canvas');
   renderPrint(c, { size, look, shape: p.shape || state.shape, layers, caption: p.caption, siteLabel: CONFIG.siteLabel, seed: p.seed });
   window.__sandsong.lastPrintCanvas = c;
@@ -456,13 +500,13 @@ function drawClipFrame() {
 // ---------- main loop ----------
 let last = 0;
 let raf = 0;
-const perf = { frames: 0, acc: 0, fps: 60, simMs: 0, window: [], lastAdjust: 0 };
+const perf = { frames: 0, acc: 0, fps: 60, simMs: 0, stepMs: 2, window: [], lastAdjust: 0 };
 
 function frame(now) {
   raf = requestAnimationFrame(frame);
   let dt = last ? (now - last) / 1000 : 1 / 60;
   last = now;
-  if (dt > 0.1) dt = 0.1;
+  dt = Math.min(dt, state.time < 1.5 ? 0.25 : 0.1);
   state.time += dt;
 
   let fig = null;
@@ -500,12 +544,19 @@ function frame(now) {
   const tau = shakeTarget > state.shake ? 0.05 : 0.35;
   state.shake += (shakeTarget - state.shake) * (1 - Math.exp(-dt / tau));
   tracker.update(fig, dt);
-  field = compileField(state.shape, tracker.terms());
+  waves = tracker.vibrations().map((v) => ({ field: compileField(state.shape, v.terms), power: v.gain * v.gain }));
+  field = waves.length ? waves[0].field : compileField(state.shape, []);
 
   const t0 = performance.now();
-  sand.step(field, state.shake, dt);
+  // Slow frames are split into short steps, so the sand keeps real time on any device.
   // On first open, settle twice as fast so a figure shows up quickly even on a slow phone.
-  if (state.mode === 'intro' && state.time < 1.2) sand.step(field, state.shake, dt);
+  const simTime = state.mode === 'intro' && state.time < 1.4 ? dt * 2 : dt;
+  // Never spend so long on steps that they slow the frames down further.
+  const budget = state.time < 1.5 ? 40 : 7;
+  const steps = Math.max(1, Math.min(Math.ceil(simTime / 0.025), Math.floor(budget / perf.stepMs)));
+  const s0 = performance.now();
+  for (let k = 0; k < steps; k++) sand.step(waves, state.shake, simTime / steps);
+  perf.stepMs = perf.stepMs * 0.8 + Math.max(0.1, (performance.now() - s0) / steps) * 0.2;
   renderer.draw(sand);
   perf.simMs = perf.simMs * 0.9 + (performance.now() - t0) * 0.1;
   if (state.clip) drawClipFrame();
@@ -555,7 +606,7 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 
 // ---------- names from config ----------
 document.querySelectorAll('[data-app-name]').forEach((el) => { el.textContent = CONFIG.name; });
-updateLookButton();
+updatePickers();
 
 // ---------- hooks for automated tests (read only, harmless) ----------
 window.__sandsong = {
@@ -568,6 +619,7 @@ window.__sandsong = {
   get simMs() { return perf.simMs; },
   get grains() { return sand.count; },
   get renderer() { return renderer.mode; },
+  get busy() { return sand.busy / sand.count; },
   get shape() { return state.shape; },
   get look() { return state.look.id; },
   get lastFreq() { return state.lastFreq; },

@@ -2,7 +2,10 @@
 
 Read SANDSONG_SPEC.md before doing anything.
 
-Current phase: 7. Done. Final report is in REPORT.md. Next: Round 2 only if Kyle sends notes (fix, re-run all checks, publish, refresh REPORT.md).
+Current phase: Round 2 done (real sand motion, 14 colors, hexagon plate). Report is in REPORT.md. Next: Round 3 only if Kyle sends notes (fix, re-run all checks, publish, refresh REPORT.md).
+
+Run the timing tests (`perf`, `load`) on their own. They fail falsely when other tests run at the same time.
+To judge sand motion by eye: `npm run serve`, then `node tools/filmstrip.mjs square silver`.
 
 Phases:
 0. Setup (this file, git, config)

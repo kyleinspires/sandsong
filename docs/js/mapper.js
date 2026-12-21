@@ -82,17 +82,22 @@ export function figureFor(freq, harmonics, shape = 'square', prevSign = 0) {
   return { key, idx, sign, terms };
 }
 
-// Keeps the figure steady: a new figure must hold for about a tenth of a second,
-// then weights glide over to it so nothing flickers.
+// Keeps the figure steady: a new figure must hold for about a tenth of a second.
+// Then, like a real plate, the new vibration builds up while the old one dies away.
+// The two are never averaged into an in-between figure. Both shake the plate for a moment,
+// and the sand has to find the new still lines by itself.
 export class FigureTracker {
   constructor(shape = 'square') {
     this.shape = shape;
     this.holdTime = 0.1;
-    this.fadeTime = 0.12; // time constant; about 0.35 s to finish
+    this.riseTime = 0.1;   // the new vibration builds up
+    this.fallTime = 0.16;  // the old one rings out
+    this.driftTime = 0.15; // changes in vowel sound glide
     this.reset();
   }
   reset(startFigure) {
-    this.current = new Map(); // termKey -> {idx, sign, w, target}
+    this.waves = new Map(); // "idx:sign" -> { gain, target, terms }
+    this.main = null;
     this.key = '';
     this.candidate = null;
     this.candidateAge = 0;
@@ -104,23 +109,31 @@ export class FigureTracker {
     if (shape !== this.shape) { this.shape = shape; this.reset(); }
   }
   accept(fig, instant = false) {
-    for (const t of this.current.values()) t.target = 0;
-    for (const t of fig.terms) {
-      const k = t.idx + ':' + t.sign;
-      const cur = this.current.get(k);
-      if (cur) cur.target = Math.max(cur.target, t.w);
-      else this.current.set(k, { idx: t.idx, sign: t.sign, w: instant ? t.w : 0, target: t.w });
+    const id = fig.idx + ':' + fig.sign;
+    if (instant) this.waves.clear();
+    for (const w of this.waves.values()) w.target = 0;
+    let wave = this.waves.get(id);
+    if (!wave) {
+      wave = { gain: instant ? 1 : 0, target: 1, terms: new Map() };
+      for (const t of fig.terms) wave.terms.set(t.idx + ':' + t.sign, { idx: t.idx, sign: t.sign, w: t.w, target: t.w });
+      this.waves.set(id, wave);
     }
-    if (instant) for (const t of this.current.values()) t.w = t.target;
+    wave.target = 1;
+    this.main = wave;
+    this.retarget(fig);
     this.key = fig.key;
     this.sign = fig.sign;
     this.version++;
   }
-  // Refresh the weights of the figure already showing (timbre drifts smoothly).
+  // Aim the blend of the figure already showing at new weights.
   retarget(fig) {
+    const terms = this.main.terms;
+    for (const t of terms.values()) t.target = 0;
     for (const t of fig.terms) {
-      const cur = this.current.get(t.idx + ':' + t.sign);
-      if (cur && cur.target > 0) cur.target = t.w;
+      const k = t.idx + ':' + t.sign;
+      const cur = terms.get(k);
+      if (cur) cur.target = t.w;
+      else terms.set(k, { idx: t.idx, sign: t.sign, w: 0, target: t.w });
     }
   }
   // fig may be null (silence or no clear pitch): the figure holds.
@@ -139,15 +152,30 @@ export class FigureTracker {
         if (!this.key) this.accept(fig);
       }
     }
-    const a = 1 - Math.exp(-dt / this.fadeTime);
-    for (const [k, t] of this.current) {
-      t.w += (t.target - t.w) * a;
-      if (t.target === 0 && t.w < 0.003) this.current.delete(k);
+    const drift = 1 - Math.exp(-dt / this.driftTime);
+    for (const [id, w] of this.waves) {
+      w.gain += (w.target - w.gain) * (1 - Math.exp(-dt / (w.target > w.gain ? this.riseTime : this.fallTime)));
+      if (w.target === 0 && w.gain < 0.01) { this.waves.delete(id); continue; }
+      for (const [k, t] of w.terms) {
+        t.w += (t.target - t.w) * drift;
+        if (t.target === 0 && t.w < 0.003) w.terms.delete(k);
+      }
     }
   }
-  terms() {
+  // The blend of shapes in the current figure.
+  terms() { return this.main ? termList(this.main) : []; }
+  // Every vibration in the plate right now, the current figure first.
+  vibrations() {
     const out = [];
-    for (const t of this.current.values()) if (t.w > 0.003) out.push({ idx: t.idx, sign: t.sign, w: t.w });
+    for (const w of this.waves.values()) {
+      const v = { terms: termList(w), gain: w.gain };
+      if (w === this.main) out.unshift(v); else out.push(v);
+    }
     return out;
   }
+}
+function termList(wave) {
+  const out = [];
+  for (const t of wave.terms.values()) if (t.w > 0.003) out.push({ idx: t.idx, sign: t.sign, w: t.w });
+  return out;
 }

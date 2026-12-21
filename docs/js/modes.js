@@ -5,6 +5,8 @@
 //   symmetric:      cos(n pi x) cos(m pi y) + cos(m pi x) cos(n pi y)
 //   antisymmetric:  cos(n pi x) cos(m pi y) - cos(m pi x) cos(n pi y)
 // Round plate: J_n(a r) cos(n t), where J_n is a Bessel function.
+// Hexagon plate: plane waves in three directions, added so that every side is a free edge.
+//   They also use two whole numbers (a, b). One variant has six matching points, the other three.
 // Sand gathers where the value is zero (the still lines).
 
 const TAB = 2048;
@@ -121,14 +123,63 @@ function radialTable(n, alpha) {
   return t;
 }
 
+// ---------- hexagon plate ----------
+
+// Whole number pairs ordered by a*a + a*b + b*b. Each pair is listed twice, once for each variant,
+// so neighboring notes always give different figures.
+function buildHexModes() {
+  const list = [];
+  for (let a = 2; a <= 8; a++) for (let b = 0; b < a; b++) list.push([a, b]);
+  const q = ([a, b]) => a * a + a * b + b * b;
+  list.sort((p, r) => q(p) - q(r) || p[1] - r[1]);
+  return list.slice(0, 16).flatMap((m) => [m, m]);
+}
+export const HEX_MODES = buildHexModes();
+
+const WAVE = 4096;
+const SIN = new Float32Array(WAVE);
+for (let i = 0; i < WAVE; i++) SIN[i] = Math.sin((2 * Math.PI * i) / WAVE);
+
+const hexCache = new Map();
+function hexWaves(a, b, sign) {
+  const key = a + ':' + b + ':' + sign;
+  let h = hexCache.get(key);
+  if (h) return h;
+  const S = Math.sqrt(3) / 2;
+  const e = [[0, 1], [-S, -0.5], [S, -0.5]];
+  const seen = new Set(), kx = [], ky = [];
+  // Every order of (a + b, b, 0) over the three directions. 4/3 fits the waves to the plate.
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+    if (i === j) continue;
+    const x = (4 / 3) * ((a + b) * e[i][0] + b * e[j][0]);
+    const y = (4 / 3) * ((a + b) * e[i][1] + b * e[j][1]);
+    const id = x.toFixed(4) + ',' + y.toFixed(4);
+    if (!seen.has(id)) { seen.add(id); kx.push(x); ky.push(y); }
+  }
+  h = { kx, ky, shift: sign > 0 ? WAVE / 4 : 0, norm: 1 / kx.length };
+  if (sign < 0) {
+    // Scale the three-point variant so its strongest spot is 1 too.
+    let max = 1e-6;
+    for (let u = 0; u < 60; u++) for (let v = 0; v < 60; v++) {
+      let z = 0;
+      for (let k = 0; k < kx.length; k++) z += Math.sin(2 * Math.PI * (kx[k] * u + ky[k] * v) / 60);
+      max = Math.max(max, Math.abs(z));
+    }
+    h.norm = 1 / max;
+  }
+  hexCache.set(key, h);
+  return h;
+}
+
 // Shapes in the same family share their symmetry, so blending them keeps the figure balanced.
 export function modeFamily(shape, idx) {
   if (shape === 'round') return roundModes()[idx][0] % 2;
+  if (shape === 'hex') return 0; // every blend of the same variant keeps the symmetry
   return SQUARE_MODES[idx][0] % 2;
 }
 
 export function modeCount(shape) {
-  return shape === 'round' ? ROUND_COUNT : SQUARE_MODES.length;
+  return shape === 'round' ? ROUND_COUNT : shape === 'hex' ? HEX_MODES.length : SQUARE_MODES.length;
 }
 
 // ---------- fields ----------
@@ -136,7 +187,7 @@ export function modeCount(shape) {
 // compileField turns terms into fast lookup data.
 
 export function compileField(shape, terms) {
-  const out = { shape, items: [], wsum: 0 };
+  const out = { shape, items: [], wsum: 0, k: 0 }; // k: how tightly the waves are packed
   for (const t of terms) {
     if (!(t.w > 0)) continue;
     if (shape === 'round') {
@@ -145,14 +196,22 @@ export function compileField(shape, terms) {
       const { R, dR } = radialTable(n, alpha);
       const phi = (t.sign < 0 && n > 0) ? Math.PI / (2 * n) : 0;
       out.items.push({ round: true, n, R, dR, cphi: Math.cos(phi), sphi: Math.sin(phi), w: t.w });
+      out.k += t.w * 2 * alpha;
+    } else if (shape === 'hex') {
+      const [a, b] = HEX_MODES[Math.max(0, Math.min(HEX_MODES.length - 1, t.idx))];
+      const h = hexWaves(a, b, t.sign < 0 ? -1 : 1);
+      out.items.push({ kx: h.kx, ky: h.ky, shift: h.shift, w: t.w * h.norm });
+      out.k += t.w * 2 * Math.PI * Math.hypot(h.kx[0], h.ky[0]);
     } else {
       const [n, m] = SQUARE_MODES[Math.max(0, Math.min(SQUARE_MODES.length - 1, t.idx))];
       const a = cosTable(n), b = cosTable(m);
       out.items.push({ round: false, cn: a.c, dn: a.d, cm: b.c, dm: b.d, s: t.sign < 0 ? -1 : 1, w: t.w * 0.5 });
+      out.k += t.w * Math.PI * Math.hypot(n, m);
     }
     out.wsum += t.w;
   }
   if (out.wsum <= 0) out.wsum = 1;
+  out.k /= out.wsum;
   return out;
 }
 
@@ -181,6 +240,17 @@ export function evalField(F, x, y, out) {
       const dzr = dRv * th, dzt = Rv * thd;
       gx += w * (dzr * ct - dzt * st / rho);
       gy += w * (dzr * st + dzt * ct / rho);
+    }
+  } else if (F.shape === 'hex') {
+    const dx = (x - 0.5) * WAVE, dy = (y - 0.5) * WAVE;
+    for (let k = 0; k < items.length; k++) {
+      const it = items[k], kx = it.kx, ky = it.ky, w = it.w;
+      for (let q = 0; q < kx.length; q++) {
+        const p = Math.round(kx[q] * dx + ky[q] * dy) + it.shift;
+        z += w * SIN[p & (WAVE - 1)];
+        const d = w * 2 * Math.PI * SIN[(p + WAVE / 4) & (WAVE - 1)];
+        gx += d * kx[q]; gy += d * ky[q];
+      }
     }
   } else {
     const i = (x * TAB + 0.5) | 0;

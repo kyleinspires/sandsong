@@ -1,6 +1,6 @@
 // Draws the plate and the glowing sand. WebGL first; a plain 2D canvas if WebGL is missing.
 
-import { drawPlate } from './looks.js';
+import { drawPlate, grainColor, rgb } from './looks.js';
 
 const PLATE_INSET = 0.03; // share of the canvas left around the plate
 
@@ -13,28 +13,44 @@ precision mediump float;
 varying vec2 uv;
 uniform sampler2D tex;
 void main(){ gl_FragColor = texture2D(tex, uv); }`;
+// Grains in the air are drawn a little higher, bigger, and brighter, with a shadow below them.
 const VS_SAND = `
 attribute vec2 pos;
-attribute float bright;
+attribute float lift;
+attribute vec2 look;    // brightness, color position
 uniform vec4 rect;      // plate x0, y0, size in clip units (x), size in clip units (y)
 uniform float size;
-varying float b;
+uniform float shadow;   // 1 while drawing shadows
+uniform vec3 colA, colB, colC;
+uniform float across;   // 1 if the colors run over the plate
+varying vec3 tone;
+varying float fade;
 void main(){
-  b = bright;
-  gl_Position = vec4(rect.x + pos.x * rect.z, rect.y - pos.y * rect.w, 0.0, 1.0);
-  gl_PointSize = size;
+  float h = min(lift, 1.6);
+  vec2 p = pos;
+  if (shadow > 0.5) p += vec2(0.006, 0.008) * h;
+  else p += (pos - 0.5) * 0.03 * h - vec2(0.0, 0.012) * h;
+  float u = across > 0.5 ? 0.5 * (pos.x + pos.y) * 1.3 - 0.15 + (look.y - 0.5) * 0.22 : look.y;
+  u = clamp(u, 0.0, 1.0) * 2.0;
+  tone = (u < 1.0 ? mix(colA, colB, u) : mix(colB, colC, u - 1.0)) * look.x * (1.0 + 0.35 * h);
+  fade = shadow > 0.5 ? 1.0 / (1.0 + 2.0 * h) : 1.0;
+  gl_Position = vec4(rect.x + p.x * rect.z, rect.y - p.y * rect.w, 0.0, 1.0);
+  if (shadow > 0.5 && lift <= 0.02) gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+  gl_PointSize = size * (0.75 + 0.5 * look.y) * (1.0 + (shadow > 0.5 ? 0.9 : 0.55) * h);
 }`;
 const FS_SAND = `
 precision mediump float;
-uniform vec3 color;
 uniform float alpha;
 uniform float soft;
-varying float b;
+uniform float glow;     // 1: light is added, 0: solid grains
+varying vec3 tone;
+varying float fade;
 void main(){
   vec2 c = gl_PointCoord - 0.5;
   float d = length(c) * 2.0;
-  float a = alpha * b * (1.0 - smoothstep(1.0 - soft, 1.0, d));
-  gl_FragColor = vec4(color * a, a);
+  float a = alpha * fade * (1.0 - smoothstep(1.0 - soft, 1.0, d));
+  vec3 t = glow > 0.5 ? tone : tone * (1.0 - 0.45 * (c.x + c.y)); // lit from the top left
+  gl_FragColor = vec4(min(t, 1.0) * a, glow > 0.5 ? 0.0 : a);
 }`;
 
 function compile(gl, type, src) {
@@ -89,7 +105,8 @@ export class Renderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     this.posBuf = gl.createBuffer();
-    this.brightBuf = gl.createBuffer();
+    this.liftBuf = gl.createBuffer();
+    this.lookBuf = gl.createBuffer();
     this.tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -100,15 +117,14 @@ export class Renderer {
       bgP: gl.getAttribLocation(this.pBg, 'p'),
       tex: gl.getUniformLocation(this.pBg, 'tex'),
       pos: gl.getAttribLocation(this.pSand, 'pos'),
-      bright: gl.getAttribLocation(this.pSand, 'bright'),
-      rect: gl.getUniformLocation(this.pSand, 'rect'),
-      size: gl.getUniformLocation(this.pSand, 'size'),
-      color: gl.getUniformLocation(this.pSand, 'color'),
-      alpha: gl.getUniformLocation(this.pSand, 'alpha'),
-      soft: gl.getUniformLocation(this.pSand, 'soft'),
+      lift: gl.getAttribLocation(this.pSand, 'lift'),
+      look: gl.getAttribLocation(this.pSand, 'look'),
     };
+    for (const name of ['rect', 'size', 'shadow', 'colA', 'colB', 'colC', 'across', 'alpha', 'soft', 'glow']) {
+      this.loc[name] = gl.getUniformLocation(this.pSand, name);
+    }
     this.maxPoint = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1] || 64;
-    this.brightUploaded = 0;
+    this.lookUploaded = false;
   }
 
   resize(cssSize, dpr) {
@@ -148,14 +164,13 @@ export class Renderer {
 
   // Grain sizes and brightness scale with the plate size and grain count.
   styleFor(count) {
-    const plate = this.plateRect().size;
-    const unit = plate / 760;
+    const unit = this.plateRect().size / 760;
     const density = Math.sqrt(30000 / Math.max(1, count));
     return {
-      core: Math.max(1.4, 2.2 * unit),
-      glow: Math.max(3, 7 * unit),
-      coreAlpha: Math.min(1, 0.5 * density),
-      glowAlpha: Math.min(0.2, 0.05 * density),
+      core: Math.max(1.6, 2.5 * unit),
+      glow: Math.max(4, 11 * unit),
+      coreAlpha: Math.min(1, 0.85 * density),
+      glowAlpha: Math.min(0.1, 0.028 * density),
     };
   }
 
@@ -185,48 +200,61 @@ export class Renderer {
     gl.bufferData(gl.ARRAY_BUFFER, sand.pos.subarray(0, n * 2), gl.STREAM_DRAW);
     gl.enableVertexAttribArray(L.pos);
     gl.vertexAttribPointer(L.pos, 2, gl.FLOAT, false, 0, 0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.brightBuf);
-    if (this.brightUploaded !== sand.max) {
-      gl.bufferData(gl.ARRAY_BUFFER, sand.bright, gl.STATIC_DRAW);
-      this.brightUploaded = sand.max;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.liftBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, sand.height.subarray(0, n), gl.STREAM_DRAW);
+    gl.enableVertexAttribArray(L.lift);
+    gl.vertexAttribPointer(L.lift, 1, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.lookBuf);
+    if (!this.lookUploaded) {
+      gl.bufferData(gl.ARRAY_BUFFER, sand.look, gl.STATIC_DRAW);
+      this.lookUploaded = true;
     }
-    gl.enableVertexAttribArray(L.bright);
-    gl.vertexAttribPointer(L.bright, 1, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(L.look);
+    gl.vertexAttribPointer(L.look, 2, gl.FLOAT, false, 0, 0);
 
     const r = this.plateRect();
     const k = 2 / this.px;
     gl.uniform4f(L.rect, -1 + r.x * k, 1 - r.y * k, r.size * k, r.size * k);
-    const c = this.look.sand;
-    gl.uniform3f(L.color, c[0], c[1], c[2]);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE);
+    const look = this.look;
+    const setColors = (c) => { gl.uniform3fv(L.colA, c[0]); gl.uniform3fv(L.colB, c[1]); gl.uniform3fv(L.colC, c[2]); };
+    gl.uniform1f(L.across, look.across ? 1 : 0);
     const st = this.styleFor(n);
-    gl.uniform1f(L.size, Math.min(this.maxPoint, st.glow));
-    gl.uniform1f(L.alpha, st.glowAlpha);
-    gl.uniform1f(L.soft, 1.0);
-    gl.drawArrays(gl.POINTS, 0, n);
-    gl.uniform1f(L.size, Math.min(this.maxPoint, st.core));
-    gl.uniform1f(L.alpha, st.coreAlpha);
-    gl.uniform1f(L.soft, 0.5);
-    gl.drawArrays(gl.POINTS, 0, n);
+    const pass = (size, alpha, soft, glow, shadow) => {
+      gl.uniform1f(L.size, Math.min(this.maxPoint, size));
+      gl.uniform1f(L.alpha, alpha);
+      gl.uniform1f(L.soft, soft);
+      gl.uniform1f(L.glow, glow);
+      gl.uniform1f(L.shadow, shadow);
+      gl.drawArrays(gl.POINTS, 0, n);
+    };
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    if (sand.busy > 0) {
+      setColors([[0, 0, 0], [0, 0, 0], [0, 0, 0]]);
+      pass(st.core * 1.5, look.light ? 0.28 : 0.6, 0.9, 0, 1);
+    }
+    setColors(look.sands || [look.sand, look.sand, look.sand]);
+    if (!look.light) pass(st.glow, st.glowAlpha, 1.0, 1, 0);
+    pass(st.core, st.coreAlpha, 0.5, 0, 0);
     gl.disableVertexAttribArray(L.pos);
-    gl.disableVertexAttribArray(L.bright);
+    gl.disableVertexAttribArray(L.lift);
+    gl.disableVertexAttribArray(L.look);
   }
 
   draw2D(sand) {
     const ctx = this.ctx;
-    ctx.globalCompositeOperation = 'source-over';
     ctx.drawImage(this.bgCanvas, 0, 0);
     const r = this.plateRect();
-    const c = this.look.sand;
     const st = this.styleFor(sand.count);
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.fillStyle = `rgba(${c[0] * 255 | 0},${c[1] * 255 | 0},${c[2] * 255 | 0},${Math.min(1, st.coreAlpha * 0.7)})`;
-    const s = st.core;
-    const P = sand.pos;
-    for (let i = 0; i < sand.count; i++) {
-      ctx.fillRect(r.x + P[2 * i] * r.size - s / 2, r.y + P[2 * i + 1] * r.size - s / 2, s, s);
+    const P = sand.pos, H = sand.height;
+    const bins = 6; // a few shades, so the brush color changes rarely
+    for (let b = 0; b < bins; b++) {
+      const c = grainColor(this.look, (b + 0.5) / bins, 0.5, 0.5);
+      ctx.fillStyle = rgb(c, Math.min(1, st.coreAlpha * 0.8));
+      for (let i = b; i < sand.count; i += bins) {
+        const h = H[i], s = st.core * (1 + 0.5 * h);
+        ctx.fillRect(r.x + P[2 * i] * r.size - s / 2, r.y + (P[2 * i + 1] - 0.012 * h) * r.size - s / 2, s, s);
+      }
     }
-    ctx.globalCompositeOperation = 'source-over';
   }
 }

@@ -12,5 +12,5 @@ export const CONFIG = {
   contact: 'kyleinspires@proton.me',
   tagline: 'See your voice.',
   description: 'See your voice in sand. Sing, hum, or say a name and watch glowing sand form shapes. A simulation based on the physics of vibrating plates.',
-  version: '1.0.0',
+  version: '2.0.0',
 };

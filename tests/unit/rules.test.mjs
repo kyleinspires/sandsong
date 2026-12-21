@@ -54,5 +54,10 @@ test('name and address live in one config file', async () => {
 test('entitlements says yes to every feature in version 1', async () => {
   const { isUnlocked, FEATURES } = await import('../../docs/js/entitlements.js');
   for (const f of Object.values(FEATURES)) assert.equal(isUnlocked(f), true);
-  assert.deepEqual(Object.values(FEATURES).sort(), ['duet', 'extraLooks', 'printQuality', 'roundPlate']);
+  assert.deepEqual(Object.values(FEATURES).sort(), ['duet', 'extraLooks', 'hexPlate', 'printQuality', 'roundPlate']);
+});
+
+test('every script the site uses is saved for offline use', () => {
+  const sw = fs.readFileSync('docs/sw.js', 'utf8');
+  for (const f of fs.readdirSync('docs/js')) assert.ok(sw.includes(`'js/${f}'`), `${f} is missing from sw.js`);
 });
