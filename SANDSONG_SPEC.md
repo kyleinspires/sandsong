@@ -1,6 +1,6 @@
 # SANDSONG: BUILD SPEC FOR CLAUDE CODE
 
-You are building a complete, published web toy for Kyle (KYLE INSPIRES LLC). Working title: **Sandsong**. This file is the whole brief. Kyle is not a programmer and does not want a conversation. Build it end to end.
+You are building a complete, published web toy for Kyle (KYLE INSPIRES LLC). Working title: **Sandsong**. This file is the whole brief. Work through it independently and build it end to end.
 
 ## 1. Working rules
 
