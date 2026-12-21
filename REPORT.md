@@ -26,7 +26,7 @@ All checks from the spec passed on this PC, in Chromium (like Chrome on Android)
 6. **Name Print.** Makes a square 1080 pixel picture with the name underneath and the site address in the corner. Two different test voices saying "Maya" gave clearly different prints (see `test-shots/name-print-maya-voice-a.png` and `-b.png`).
 7. **Duet, Tone, Save picture, Record clip.** All work. Print quality makes a 4096 pixel picture. Record clip makes a 6 second video where the browser allows it, and a picture where it does not. Saying no to the microphone opens Tone mode with a friendly message.
 8. **Offline and small.** Works offline after one visit. First load is about 350 KB (the limit was 1 MB).
-9. **Live site** passes check 1.
+9. **Live site** passes check 1. The first load right after publishing was slow and missed the 2 second mark once. The next 12 fresh loads all passed.
 
 Also: an About and Privacy page, install to home screen, link previews (title, text, and a 1200 by 630 picture), three plates, 14 colors, and the `entitlements` switch for future paid features (it says yes to everything for now).
 
